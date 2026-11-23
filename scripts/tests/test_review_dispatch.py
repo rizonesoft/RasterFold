@@ -2000,6 +2000,72 @@ class ThreePassStampAtAPinnedCap(ThreePassStamp):
         self.reconciliation_pass(repaired)
         self.stamp(repaired, verdict="reconciled")
 
+    def capped(self, note):
+        """Five passes spent with gaps open, then a commit with the last fixes and `note` under the last pass."""
+        self.started()
+        built = self.build("a")
+        self.round_pass(built)
+        self.completion_pass(built, "gaps")
+        reviewed = self.build("repair")
+        self.reconciliation_pass(reviewed, "gaps")
+        self.reconciliation_pass(reviewed, "gaps")
+        fixed = self.build("last fixes")
+        with open(self.root / self.REPORT, "a", encoding="utf-8", newline="") as handle:
+            handle.write("\n" + note.format(fixed=fixed, reviewed=reviewed) + "\n")
+        return reviewed, fixed
+
+    def test_a_section_at_its_cap_ships_its_last_fixes_as_capped(self):
+        reviewed, fixed = self.capped("- Implemented: gap 1 in {fixed}")
+        data = json.loads((self.root / self.stamp(fixed, verdict="capped")).read_text(encoding="utf-8"))
+        self.assertEqual((data["completion"]["verdict"], data["completion"]["candidate"]), ("capped", reviewed))
+        self.tg.receipt_data_ok(data, self.REF, fixed, root=self.root, surface=False)
+
+    def test_a_capped_section_accounts_for_its_findings_with_real_fixes(self):
+        _, fixed = self.capped("- Implemented: gap 1 in {reviewed}")
+        self.refused("is not a commit after the last reviewed one", fixed, verdict="capped")
+
+    def test_a_capped_section_with_nothing_fixed_or_filed_is_refused(self):
+        _, fixed = self.capped("nothing")
+        self.refused("needs each finding of the last returned review", fixed, verdict="capped")
+
+    def test_a_void_complete_pass_at_the_cap_ships_the_restored_section(self):
+        self.started()
+        built = self.build("a")
+        self.round_pass(built)
+        self.completion_pass(built, "gaps")
+        self.reconciliation_pass(self.build("repair"), "gaps")
+        self.write(prose="Fixture prose. Corrected: one more promise.")
+        self.reconciliation_pass(self.commit("section extended"))
+        self.write()
+        restored = self.commit("section text restored")
+        with open(self.root / self.REPORT, "a", encoding="utf-8", newline="") as handle:
+            handle.write(f"\n- Implemented: the section text restored in {restored}\n")
+        self.stamp(restored, verdict="capped")
+
+    def test_a_complete_pass_followed_by_gaps_never_counts_to_the_cap(self):
+        self.started()
+        built = self.build("a")
+        self.round_pass(built)
+        self.completion_pass(built, "gaps")
+        repaired = self.build("repair")
+        self.reconciliation_pass(repaired)
+        self.reconciliation_pass(repaired, "gaps")
+        fixed = self.build("fix")
+        with open(self.root / self.REPORT, "a", encoding="utf-8", newline="") as handle:
+            handle.write(f"\n- Implemented: gap 1 in {fixed}\n")
+        self.refused("only the last reconciliation", fixed, verdict="capped")
+
+    def test_capped_is_refused_while_passes_are_left(self):
+        self.started()
+        built = self.build("a")
+        self.round_pass(built)
+        self.completion_pass(built, "gaps")
+        fixed = self.build("fix")
+        with open(self.root / self.REPORT, "a", encoding="utf-8", newline="") as handle:
+            handle.write(f"\n- Implemented: gap 1 in {fixed}\n")
+        self.refused("review passes spent", fixed, verdict="capped")
+
+
 
 class ThreePassDispatch(Harness):
     """The dispatcher under the three-pass policy: reviewer-specific effort, ordered passes, refusal before spend."""

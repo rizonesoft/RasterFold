@@ -6464,7 +6464,15 @@ VERDICTS = {
 REVIEW_ROUND_CAP = 33
 EARLIER_CAPS = {8, 13, 22}
 SEVERITY_CUTOFF_ROUND = 0
-COMPLETION_VERDICTS = ("complete", "completed", "filed", "reconciled")
+# `capped`: the section spent its review passes with gaps open. A cap never parks or blocks a section (owner,
+# 2026-11-23): each open finding of the last pass is fixed after it ("- Implemented: gap <N>, ..., in <commit>") or filed
+# ("- Filed: DNN TNN §N (gap <N>, ...)"), and those fixes ship without another pass.
+COMPLETION_VERDICTS = ("complete", "completed", "filed", "reconciled", "capped")
+IMPLEMENTED_GAP_RE = re.compile(r"^- Implemented: .*\bin `?([0-9a-f]{7,40})\b")
+# A finding a reconciliation leaves open: "16. **open, P1.**", "27. **New, P2.", "3. P2",
+# "4. **open: ...", "1. **Gap 11, open, P2.**" (gap 11), "1. [P2] ..."; "2. **P2, closed: ..." is not one.
+OPEN_FINDING_RE = re.compile(r"^\s*(\d+)\.\s+(?!.{0,24}\bclosed\b)[*\s(\[]*(?:gap (\d+)[,:]\s*)?(?:still )?"
+                          r"(?:open|reopened|new|P[123])\b", re.I)
 FILED_GAP_RE = re.compile(r"^- Filed: (D\d{2} T\d{2} §[1-9]\d*)(?![\w§]|\.\d)")
 PIN_PATH = ".conclave/reviewers.toml"
 PLAN_KEYS = {"report", "candidate", "reviewer", "model", "effort", "lenses"}
@@ -6862,13 +6870,37 @@ def completion_record(root: Path, completion: dict, ref: str, stamp_sha: str, co
             f"completion verdict reconciled needs a reconciliation ending RECONCILIATION: complete, and {report} "
             f"ends {ended}: {ref}",
         )
+    if verdict == "capped":
+        passed = [e for e in reconciliations if dispatch.returned_one_pass(e, "reconciliation")]
+        for earlier in passed[:-1]:
+            require(
+                earlier["review"].rstrip().endswith("RECONCILIATION: gaps")
+                or section_contract(root, earlier["candidate"], ref) != section_contract(root, entry["candidate"], ref),
+                f"only the last reconciliation in {report} may end RECONCILIATION: complete: {ref}",
+            )
+        final = passed[-1] if passed else entry
+        ended = [x.strip() for x in final["review"].splitlines() if x.strip()][-1]
+        # A last pass that ended complete on a changed section is void, and at the cap no other can run: the restored
+        # text ships.
+        void = bool(passed) and section_contract(root, final["candidate"], ref) != section_contract(
+            root, entry["candidate"], ref)
+        require(ended.endswith(": gaps") or void, f"completion verdict capped needs a last review that ends gaps, not {ended}: {ref}")
+        lines = [line for line in final["notes"] if FILED_GAP_RE.match(line) or IMPLEMENTED_GAP_RE.match(line)]
+        owed = dict.fromkeys(m[2] or m[1] for m in map(OPEN_FINDING_RE.match, final["review"].splitlines()) if m) if passed else {}
+        silent = [n for n in owed if not any(re.search(rf"\b(?:gap|finding) {n}\b", line, re.I) for line in lines)]
+        require(
+            bool(lines) and not silent,
+            f"completion verdict capped needs each finding of the last returned review in {report} named, as 'gap <N>', "
+            f"on an '- Implemented: <what> in <commit>' or '- Filed: DNN TNN §N' line under it"
+            f"{' (missing: ' + ', '.join(silent) + ')' if silent else ''}: {ref}",
+        )
     require(
         last == expected,
         f"completion verdict {verdict} needs a review ending {expected}, and {report} ends {last}: {ref}",
     )
-    filed = list(dict.fromkeys(m[1] for m in (FILED_GAP_RE.match(line) for line in entry["notes"]) if m))
+    filed = list(dict.fromkeys(m[1] for m in (FILED_GAP_RE.match(line) for line in (final if verdict == "capped" else entry)["notes"]) if m))
     require(
-        bool(filed) == (verdict == "filed"),
+        verdict == "capped" or bool(filed) == (verdict == "filed"),
         f"completion verdict filed needs each filed section listed as '- Filed: DNN TNN §N' under the completion "
         f"review in {report}, and only filed lists any: {ref}",
     )
@@ -7124,6 +7156,8 @@ def schedule_ok(root: Path, data: dict, ref: str, surface: bool) -> None:
     completions = found["completions"]
     final_kind, final_key = (
         ("reconciliation", "reconciliations") if data["completion"].get("verdict") == "reconciled"
+        or (data["completion"].get("verdict") == "capped"
+            and any(dispatch.returned_one_pass(e, "reconciliation") for e in found["reconciliations"]))
         else ("completion", "completions")
     )
     returned_final = [e for e in found[final_key] if dispatch.returned_one_pass(e, final_kind)]
@@ -7133,6 +7167,8 @@ def schedule_ok(root: Path, data: dict, ref: str, surface: bool) -> None:
         and returned_final[-1]["candidate"] == data["completion"]["candidate"],
         f"{completion} must end with one returned {final_kind} review of the stamped candidate: {ref}",
     )
+    require(schedule.get("policy") == dispatch.THREE_PASS or data["completion"].get("verdict") != "capped",
+            f"completion verdict capped is only for the three-pass policy: {ref}")
     if schedule.get("policy") == dispatch.THREE_PASS:
         for entry in found["reconciliations"]:
             if dispatch.returned_one_pass(entry, "reconciliation"):
@@ -7218,10 +7254,12 @@ def three_pass_ok(root: Path, data: dict, ref: str, found: dict, cap: int) -> No
     )
     verdict = data["completion"]["verdict"]
     require(
-        verdict in ("complete", "reconciled"),
+        verdict in ("complete", "reconciled", "capped"),
         f"the three-pass policy takes completion verdict complete or reconciled, not {verdict}: {ref}",
     )
-    require(verdict == "reconciled" or not passed, f"a recorded reconciliation needs completion verdict reconciled: {ref}")
+    require(verdict != "capped" or 3 + len(passed) >= cap,
+            f"completion verdict capped needs the section's {cap} review passes spent, not {3 + len(passed)}: {ref}")
+    require(verdict in ("reconciled", "capped") or not passed, f"a recorded reconciliation needs completion verdict reconciled: {ref}")
     (plan,) = [e for e in found["plans"] if dispatch.returned_one_pass(e, "plan")]
     chain = [("plan review", plan), ("round", round_entry), ("completion review", completion), *[("reconciliation", e) for e in passed]]
     for (older_name, older), (newer_name, newer) in zip(chain, chain[1:]):
@@ -7230,11 +7268,28 @@ def three_pass_ok(root: Path, data: dict, ref: str, found: dict, cap: int) -> No
             and _git_is_ancestor(root, older["candidate"], newer["candidate"]),
             f"the {newer_name} must run after the {older_name}, on a candidate at or after it: {ref}",
         )
+    final = chain[-1][1]
+    if verdict == "capped":
+        for line in final["notes"]:
+            fix = IMPLEMENTED_GAP_RE.match(line)
+            if fix:
+                shown = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"{fix[1]}^{{commit}}"],
+                                       capture_output=True, text=True, timeout=60).stdout.strip()
+                require(
+                    bool(shown) and shown != final["candidate"] and _git_is_ancestor(root, final["candidate"], shown)
+                    and _git_is_ancestor(root, shown, sha),
+                    f"the capped section's fix {fix[1]} is not a commit after the last reviewed one and at or before "
+                    f"the stamped one: {ref}",
+                )
+        require(
+            section_contract(root, sha, ref) == section_contract(root, completion["candidate"], ref),
+            f"the section's contract changed between the failed completion and the stamped commit: {ref}",
+        )
     require(
-        chain[-1][1]["candidate"] == sha,
+        final["candidate"] == sha or (verdict == "capped" and _git_is_ancestor(root, final["candidate"], sha)),
         f"the last review ({chain[-1][0]}) reviewed {chain[-1][1]['candidate']}, not the stamped commit {sha}: {ref}",
     )
-    refusal = reconciled_contract_refusal(root, completion, passed, ref)
+    refusal = None if verdict == "capped" else reconciled_contract_refusal(root, completion, passed, ref)
     require(refusal is None, refusal or "")
 
 
@@ -7592,6 +7647,10 @@ def stamp(
     data["completion"] = completion_record(root, completion, ref, sha)
     for filed_ref in data["completion"]["filed"]:
         require(filed_ref in all_refs, f"completion gap filed as {filed_ref}, which does not resolve: {ref}")
+        if data["completion"]["verdict"] == "capped":
+            owner, number, filed_section, _ = _resolve_target_section(filed_ref, todos)
+            require(filed_section.status != "x" and number not in owner.verified_sections,
+                    f"a capped section's gap is filed as an open section, and {filed_ref} is not one: {ref}")
     data["rounds_spent"] = rounds_recorded(root, reviews)
     data["round_cap"] = REVIEW_ROUND_CAP
     if stopped:
@@ -12979,7 +13038,7 @@ def main() -> int:
     st.add_argument("--cap-outcome", help="required when a review stopped at the cap or on severity")
     st.add_argument("--plan", help="required: <findings file> from review-dispatch.py --kind plan")
     st.add_argument("--completion", type=_completion_review_arg,
-                    help="required: <findings file>:<complete|completed|filed|reconciled> from review-dispatch.py --kind completion")
+                    help="required: <findings file>:<complete|completed|filed|reconciled|capped> from review-dispatch.py --kind completion")
     st.set_defaults(fn=cmd_stamp)
     un = sub.add_parser("unstamp", help="reopen a stamped section and keep its revoked receipt")
     un.add_argument("ref", help="'DNN TNN §N'")

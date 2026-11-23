@@ -1023,7 +1023,8 @@ def check_three_pass_order(kind, record_path, candidate, cap=REVIEW_PASS_CAP):
                           "Completed evidence and the Test checkpoint line aside); the stamp could not rest on this "
                           "reconciliation, so restore the section's text and record the change in the findings file")
         if len(plans) + len(rounds) + len(completions) + len(reconciled) >= cap:
-            raise Refused(f"the section has spent its {cap} review passes; it stays blocked")
+            raise Refused(f"the section has spent its {cap} review passes: fix the last pass's findings, rerun the "
+                          f"gates, file what is left, and stamp it capped")
         previous = (reconciled or completions)[-1]
         if not descends(previous["candidate"], candidate):
             raise Refused(f"the reconciliation's candidate does not descend from the last pass's "
