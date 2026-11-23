@@ -81,13 +81,16 @@ class ExactnessReferenceTests(unittest.TestCase):
         self.assertEqual(by_name["jpeg-2000"]["reference_decoder_kind"], "independent-external-tool")
         self.assertTrue(by_name["jpeg-2000"]["claims_independent_decoder"])
         self.assertFalse(by_name["jpeg-2000"]["shares_c_library_with_converter"])
+        self.assertEqual(by_name["openexr"]["coverage_state"], "executable-in-d10-t02-s10")
+        self.assertEqual(by_name["openexr"]["reference_decoder_kind"], "independent-pure-python")
+        self.assertTrue(by_name["openexr"]["claims_independent_decoder"])
+        self.assertFalse(by_name["openexr"]["shares_c_library_with_converter"])
         for executable in (
             "rasterfold",
             "bmp",
             "png",
             "pnm",
             "pam",
-            "openexr",
             "camera-raw",
             "dng",
         ):

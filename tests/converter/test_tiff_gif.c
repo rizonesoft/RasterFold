@@ -863,7 +863,7 @@ static void test_tiff_export_and_metadata(void) {
         for (size_t i = 0u; i < total; i++) px[i] = (uint8_t)(i * 131u + k);
         static uint8_t icc[64] = {1, 2, 3};
         rfc_metadata meta = {icc, sizeof(icc), RFC_ORIENTATION_FLIP_HORIZONTAL, 0u, {0},
-                             NULL, 0u, (const uint8_t *)"<xmp/>", 6u};
+                             NULL, 0u, (const uint8_t *)"<xmp/>", 6u, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
         for (int strip = 0; strip < 2; strip++) {
             uint8_t *out = NULL;
             size_t on = 0u;
@@ -892,7 +892,7 @@ static void test_tiff_export_and_metadata(void) {
               RFC_ERR_UNSUPPORTED_SAMPLE);
         rfc_layout l8 = {RFC_SAMPLE_RGB8, RFC_ALPHA_NONE, 4u, 4u, 0u, 8u};
         static const uint8_t exif[26] = {'M', 'M', 0, 42, 0, 0, 0, 8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, 1};
-        rfc_metadata m = {NULL, 0u, RFC_ORIENTATION_NORMAL, 0u, {0}, exif, sizeof(exif), NULL, 0u};
+        rfc_metadata m = {NULL, 0u, RFC_ORIENTATION_NORMAL, 0u, {0}, exif, sizeof(exif), NULL, 0u, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
         CHECK(adapter_encode(RFC_FORMAT_TIFF, &l8, px, &m, "preserve", NULL, NULL) ==
               RFC_ERR_METADATA_POLICY);
         CHECK(adapter_encode(RFC_FORMAT_TIFF, &l8, px, &m, "strip", NULL, NULL) == RFC_OK);
@@ -1027,7 +1027,7 @@ static rfc_status gif_export_colours(uint32_t ncolours, int rgba, int transparen
             if (differing && i == 1u) p[0] = 251u;
         }
     }
-    rfc_metadata meta = {NULL, 0u, RFC_ORIENTATION_NORMAL, dur_ms, {0}, NULL, 0u, NULL, 0u};
+    rfc_metadata meta = {NULL, 0u, RFC_ORIENTATION_NORMAL, dur_ms, {0}, NULL, 0u, NULL, 0u, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
     uint8_t *out = NULL;
     size_t on = 0u;
     rfc_status st = adapter_encode(RFC_FORMAT_GIF, &lay, px, &meta, "preserve", &out, &on);

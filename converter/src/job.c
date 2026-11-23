@@ -2655,6 +2655,36 @@ static rfc_status check_target_frame_compat(rfc_job *job,
             return RFC_ERR_UNSUPPORTED_ALPHA;
         }
     }
+    if (job->target_format == RFC_FORMAT_OPENEXR && layout &&
+        layout->format != (rfc_sample_format)0) {
+        int exr_has_alpha = (layout->format == RFC_SAMPLE_RGBA_HALF ||
+                             layout->format == RFC_SAMPLE_RGBA_FLOAT);
+        uint32_t req_bps = (layout->format == RFC_SAMPLE_RGB_FLOAT ||
+                            layout->format == RFC_SAMPLE_RGBA_FLOAT)
+                               ? 32u
+                               : 16u;
+        if (layout->bits_per_sample != 0u &&
+            layout->bits_per_sample != req_bps) {
+            if (out_err_detail && !*out_err_detail) {
+                *out_err_detail =
+                    "OpenEXR requires 16-bit half or 32-bit float bits_per_sample";
+            }
+            return RFC_ERR_UNSUPPORTED_SAMPLE;
+        }
+        if (exr_has_alpha && layout->alpha != RFC_ALPHA_PREMULTIPLIED) {
+            if (out_err_detail && !*out_err_detail) {
+                *out_err_detail =
+                    "OpenEXR RGBA requires premultiplied (associated) alpha (straight alpha refused)";
+            }
+            return RFC_ERR_UNSUPPORTED_ALPHA;
+        }
+        if (!exr_has_alpha && layout->alpha != RFC_ALPHA_NONE) {
+            if (out_err_detail && !*out_err_detail) {
+                *out_err_detail = "OpenEXR RGB requires RFC_ALPHA_NONE";
+            }
+            return RFC_ERR_UNSUPPORTED_ALPHA;
+        }
+    }
     if (meta) {
         rfc_verify_report pre_rep;
         memset(&pre_rep, 0, sizeof(pre_rep));
@@ -4296,9 +4326,13 @@ void rfc_job_internal_execute(rfc_job *job, rfc_job_exec_result *out_res) {
                 err_detail =
                     "verify stage requires decoded source and encoded output";
             } else {
-                st = rfc_frames_hash_sha256(job->decoded_frames,
-                                            job->decoded_frame_count,
-                                            rep.source_hash);
+                int cmp_win = (job->target_format == RFC_FORMAT_OPENEXR ||
+                               meta_policy != RFC_META_POLICY_STRIP)
+                                  ? 1
+                                  : 0;
+                st = rfc_frames_hash_sha256_ex(job->decoded_frames,
+                                               job->decoded_frame_count,
+                                               cmp_win, rep.source_hash);
                 if (st == RFC_OK) {
                     st = rfc_metadata_check_source_preflight(
                         job->target_format, meta_policy, RFC_EXACT_PIXEL_EXACT,
@@ -4329,13 +4363,14 @@ void rfc_job_internal_execute(rfc_job *job, rfc_job_exec_result *out_res) {
                         0u, 0, &ver_frames, &ver_count, &ver_meta,
                         &err_detail);
                     if (st == RFC_OK) {
-                        st = rfc_frames_hash_sha256(ver_frames, ver_count,
-                                                    rep.verified_hash);
+                        st = rfc_frames_hash_sha256_ex(ver_frames, ver_count,
+                                                       cmp_win,
+                                                       rep.verified_hash);
                     }
                     if (st == RFC_OK) {
-                        st = rfc_verify_frames_equal(
+                        st = rfc_verify_frames_equal_ex(
                             job->decoded_frames, job->decoded_frame_count,
-                            ver_frames, ver_count, &rep.mismatch);
+                            ver_frames, ver_count, cmp_win, &rep.mismatch);
                         if (st == RFC_ERR_VERIFY_MISMATCH) {
                             err_detail = "fresh decode sample or frame "
                                          "mismatch";

@@ -1727,7 +1727,7 @@ static void test_depths_padding_alpha_and_xyb(void) {
         rfc_metadata oom_m = {k_srgb_icc, sizeof(k_srgb_icc),
                               RFC_ORIENTATION_ROTATE_90, 0u, {0}, exif_oom,
                               sizeof(exif_oom), (const uint8_t *)k_oom_xmp,
-                              sizeof(k_oom_xmp) - 1u};
+                              sizeof(k_oom_xmp) - 1u, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
         rfc_frame oom_src = {0};
         fill_pattern_frame(&oom_src, 8u, 8u, RFC_SAMPLE_RGB8, RFC_ALPHA_NONE,
                            8u, &oom_m, &alloc);
@@ -1860,7 +1860,7 @@ static void test_metadata_boxes_orientation_and_cross_format(void) {
     {
         rfc_metadata m = {k_srgb_icc, sizeof(k_srgb_icc), RFC_ORIENTATION_ROTATE_90,
                           0u, {0}, exif_le6, sizeof(exif_le6),
-                          (const uint8_t *)k_xmp, sizeof(k_xmp) - 1u};
+                          (const uint8_t *)k_xmp, sizeof(k_xmp) - 1u, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
         rfc_frame src = {0};
         fill_pattern_frame(&src, 8u, 8u, RFC_SAMPLE_RGB8, RFC_ALPHA_NONE, 8u,
                            &m, &alloc);
@@ -1907,7 +1907,7 @@ static void test_metadata_boxes_orientation_and_cross_format(void) {
      *    and orientation-only Ori=6 without EXIF both preserve cleanly. */
     {
         rfc_metadata conflict = {NULL, 0u, RFC_ORIENTATION_NORMAL, 0u, {0},
-                                 exif_le6, sizeof(exif_le6), NULL, 0u};
+                                 exif_le6, sizeof(exif_le6), NULL, 0u, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
         rfc_frame src = {0};
         fill_pattern_frame(&src, 8u, 8u, RFC_SAMPLE_RGB8, RFC_ALPHA_NONE, 8u,
                            &conflict, &alloc);
@@ -1919,7 +1919,7 @@ static void test_metadata_boxes_orientation_and_cross_format(void) {
         rfc_frame_free(&src);
 
         rfc_metadata no112 = {NULL, 0u, RFC_ORIENTATION_ROTATE_90, 0u, {0},
-                              exif_no_ori, sizeof(exif_no_ori), NULL, 0u};
+                              exif_no_ori, sizeof(exif_no_ori), NULL, 0u, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
         fill_pattern_frame(&src, 8u, 8u, RFC_SAMPLE_RGB8, RFC_ALPHA_NONE, 8u,
                            &no112, &alloc);
         CHECK(adp->encode_session(sess, &exec, &src, 1u, &no112, NULL, 0u,
@@ -1939,7 +1939,7 @@ static void test_metadata_boxes_orientation_and_cross_format(void) {
         rfc_frame_free(&src);
 
         rfc_metadata ori_only = {NULL, 0u, RFC_ORIENTATION_ROTATE_90, 0u, {0},
-                                 NULL, 0u, NULL, 0u};
+                                 NULL, 0u, NULL, 0u, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
         fill_pattern_frame(&src, 8u, 8u, RFC_SAMPLE_RGB8, RFC_ALPHA_NONE, 8u,
                            &ori_only, &alloc);
         CHECK(adp->encode_session(sess, &exec, &src, 1u, &ori_only, NULL, 0u,
@@ -2016,7 +2016,7 @@ static void test_metadata_boxes_orientation_and_cross_format(void) {
         memcpy(prefixed_exif + 6u, exif_le6, sizeof(exif_le6));
 
         rfc_metadata mp = {NULL, 0u, RFC_ORIENTATION_ROTATE_90, 0u, {0},
-                           prefixed_exif, sizeof(prefixed_exif), NULL, 0u};
+                           prefixed_exif, sizeof(prefixed_exif), NULL, 0u, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
         rfc_frame src = {0};
         fill_pattern_frame(&src, 8u, 8u, RFC_SAMPLE_RGB8, RFC_ALPHA_NONE, 8u,
                            &mp, &alloc);
@@ -2302,7 +2302,7 @@ static void test_metadata_boxes_orientation_and_cross_format(void) {
         char fold_path[512];
         make_temp_path(fold_path, sizeof(fold_path), "jxl_to_fold.fold");
         rfc_metadata m_ori = {NULL, 0u, RFC_ORIENTATION_ROTATE_90, 0u, {0},
-                              NULL, 0u, NULL, 0u};
+                              NULL, 0u, NULL, 0u, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
         rfc_frame f_ori = {0};
         fill_pattern_frame(&f_ori, 8u, 8u, RFC_SAMPLE_RGB8, RFC_ALPHA_NONE, 8u,
                            &m_ori, &alloc);

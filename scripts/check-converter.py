@@ -78,7 +78,7 @@ def validate_registry(json_path=None):
         7: os.path.join("converter", "codecs", "heif.c"),
         8: os.path.join("converter", "codecs", "qoi.c"),
         9: os.path.join("converter", "codecs", "jp2.c"),
-        10: os.path.join("converter", "codecs", "openexr.c"),
+        10: os.path.join("converter", "codecs", "exr.c"),
         11: os.path.join("converter", "codecs", "raw_dng.c"),
         12: os.path.join("converter", "src", "frames.c"),
     }
@@ -394,10 +394,10 @@ def case_exactness(all_targets):
                 'int main(void) {\n'
                 '    uint8_t px[12] = {1,2,3,4,5,6,7,8,9,10,11,12};\n'
                 '    rfc_frame fr = {{RFC_SAMPLE_RGB8, RFC_ALPHA_NONE, 2u, 2u, 6u, 8u},\n'
-                '                    {NULL, 0u, RFC_ORIENTATION_NORMAL, 0u, {0}, NULL, 0u, NULL, 0u}, px, 12u, NULL};\n'
+                '                    {NULL, 0u, RFC_ORIENTATION_NORMAL, 0u, {0}, NULL, 0u, NULL, 0u, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}}, px, 12u, NULL};\n'
                 '    rfc_sample_mismatch mm;\n'
                 '    if (rfc_verify_frames_equal(&fr, 1u, &fr, 1u, &mm) != RFC_OK) return 1;\n'
-                '    rfc_metadata m = {NULL, 0u, RFC_ORIENTATION_NORMAL, 0u, {0}, NULL, 0u, NULL, 0u};\n'
+                '    rfc_metadata m = {NULL, 0u, RFC_ORIENTATION_NORMAL, 0u, {0}, NULL, 0u, NULL, 0u, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};\n'
                 '    rfc_metadata_report mr;\n'
                 '    if (rfc_metadata_verify(RFC_FORMAT_PNG, RFC_META_POLICY_PRESERVE,\n'
                 '                            RFC_EXACT_PIXEL_EXACT, &m, &fr, 1u,\n'
@@ -916,6 +916,8 @@ def _ensure_host_vendor_deps(pkg_order):
                 f"-DLIBSHARPYUV_INCLUDE_DIR={pfx}/include/webp",
                 f"-DLIBSHARPYUV_LIBRARY={(deps_prefix / 'lib' / 'libsharpyuv.a').as_posix()}",
             ])
+        elif pid == "openexr":
+            extra.append("-DOPENEXR_FORCE_INTERNAL_ZSTD=ON")
         cfg_flags = [
             f"-DCMAKE_C_COMPILER={cc_env}",
             f"-DCMAKE_CXX_COMPILER={cxx_env}",
@@ -1035,6 +1037,27 @@ def _ensure_host_openjpeg_flags():
         "-lm",
         "-pthread",
     ]
+
+
+def _ensure_host_openexr_flags():
+    deps_prefix = _ensure_host_vendor_deps(["imath", "libdeflate", "openjph", "openexr"])
+    lib_dir = deps_prefix / "lib"
+    inc_dir = deps_prefix / "include"
+    cflags = [
+        f"-I{(inc_dir / 'OpenEXR').as_posix()}",
+        f"-I{(inc_dir / 'Imath').as_posix()}",
+        f"-I{inc_dir.as_posix()}",
+    ]
+    libs = [
+        str(lib_dir / "libOpenEXRCore-3_5.a"),
+        str(lib_dir / "libopenjph.a"),
+        str(lib_dir / "libImath-3_2.a"),
+        str(lib_dir / "libdeflate.a"),
+        "-lstdc++",
+        "-lm",
+        "-pthread",
+    ]
+    return cflags, libs
 
 
 def _run_codec_case(
@@ -1790,6 +1813,36 @@ def case_jp2(all_targets=False):
     )
 
 
+def case_exr(all_targets=False):
+    def _flags():
+        e_cf, e_lb = _ensure_host_openexr_flags()
+        p_cf, p_lb = _host_libpng_flags()
+        cflags = list(dict.fromkeys([*e_cf, *p_cf]))
+        libs = [*e_lb, *p_lb, "-lstdc++", "-lm", "-pthread"]
+        return cflags, libs
+
+    return _run_codec_case(
+        case_name="exr",
+        win_target="rfc_test_exr",
+        codec_sources=["basic.c", "exr.c"],
+        c_test_file="test_exr.c",
+        py_test_file="test_exr.py",
+        host_env_var="RFC_HOST_EXR_EXE",
+        win_env_var="RFC_WIN_EXR_EXE",
+        require_win_env_var="RFC_REQUIRE_WIN_EXR",
+        markers=[
+            "exr: registration_and_geometry ok",
+            "exr: samples_windows_compressions_and_icc ok",
+            "exr: refusals_malformed_preview_and_metadata_policy ok",
+            "exr: jobs_budget_cancel_threads_and_file_safety ok",
+            "exr: all checks passed",
+        ],
+        host_flags_fn=_flags,
+        all_targets=all_targets,
+        host_link_cxx=True,
+    )
+
+
 def case_heif(all_targets=False):
     msg = _no_hevc_in_build_inputs()
     if msg:
@@ -2029,6 +2082,8 @@ def main():
         return case_qoi(all_targets)
     if args == ["--case", "jp2"]:
         return case_jp2(all_targets)
+    if args == ["--case", "exr"]:
+        return case_exr(all_targets)
     if args == ["--case", "all"]:
         rc = case_contract()
         if rc:
@@ -2072,8 +2127,11 @@ def main():
         rc = case_jp2(all_targets)
         if rc:
             return rc
+        rc = case_exr(all_targets)
+        if rc:
+            return rc
         return case_bundle()
-    print("usage: check-converter.py --case <contract|jobs|exactness|file-safety|reports|basic|webp|jxl|avif|jpeg|tiff_gif|heif|qoi|jp2|bundle|all> [--all-targets]")
+    print("usage: check-converter.py --case <contract|jobs|exactness|file-safety|reports|basic|webp|jxl|avif|jpeg|tiff_gif|heif|qoi|jp2|exr|bundle|all> [--all-targets]")
     return 1
 
 

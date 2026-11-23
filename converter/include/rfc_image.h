@@ -93,8 +93,18 @@ typedef struct rfc_colorimetry {
     uint32_t clli_max_fall;
 } rfc_colorimetry;
 
+/* OpenEXR-style inclusive integer pixel box [x_min..x_max] x [y_min..y_max]. */
+typedef struct rfc_window_box {
+    int32_t x_min;
+    int32_t y_min;
+    int32_t x_max;
+    int32_t y_max;
+} rfc_window_box;
+
 /* Per-frame metadata. icc/exif/xmp borrow caller memory unless the frame
- * owns them (rfc_frame owns a copy). duration_ms is 0 for still images. */
+ * owns them (rfc_frame owns a copy). duration_ms is 0 for still images.
+ * When has_windows is 0, data_window and display_window default to canonical
+ * [0..width-1] x [0..height-1]. */
 typedef struct rfc_metadata {
     const uint8_t *icc;
     size_t icc_len;
@@ -105,6 +115,9 @@ typedef struct rfc_metadata {
     size_t exif_len;
     const uint8_t *xmp;
     size_t xmp_len;
+    uint8_t has_windows;
+    rfc_window_box data_window;
+    rfc_window_box display_window;
 } rfc_metadata;
 
 typedef struct rfc_allocator {

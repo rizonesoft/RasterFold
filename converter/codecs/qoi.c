@@ -712,7 +712,7 @@ static rfc_status qoi_encode_session(void *session,
     }
 
     rfc_metadata check_m = {eff_icc, eff_icc_len, eff_ori, 0u, eff_color,
-                            eff_exif, eff_exif_len, eff_xmp, eff_xmp_len};
+                            eff_exif, eff_exif_len, eff_xmp, eff_xmp_len, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
     st = rfc_limits_check_metadata(limits, &check_m);
     if (st != RFC_OK) {
         return st;

@@ -1482,7 +1482,7 @@ static void test_metadata_colorimetry_and_orientation(void) {
         init_exec(&exec, &st, &alloc, NULL, 1u);
 
         rfc_metadata meta = {NULL, 0u, (rfc_orientation)oi, 0u, {0},
-                             NULL, 0u, NULL, 0u};
+                             NULL, 0u, NULL, 0u, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
         rfc_frame fr = {0};
         fill_pattern_frame(&fr, 11u, 7u, RFC_SAMPLE_RGB8, RFC_ALPHA_NONE, 8u,
                            0, &meta, &alloc);
@@ -1522,7 +1522,7 @@ static void test_metadata_colorimetry_and_orientation(void) {
 
         rfc_metadata meta = {icc, sizeof(icc), RFC_ORIENTATION_ROTATE_90, 0u,
                              {0}, pref_exif, sizeof(pref_exif),
-                             (const uint8_t *)xmp, strlen(xmp)};
+                             (const uint8_t *)xmp, strlen(xmp), 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
         rfc_frame fr = {0};
         fill_pattern_frame(&fr, 12u, 9u, RFC_SAMPLE_RGB8, RFC_ALPHA_NONE, 8u,
                            0, &meta, &alloc);
@@ -1546,7 +1546,7 @@ static void test_metadata_colorimetry_and_orientation(void) {
         /* Raw 26-byte TIFF EXIF also round-trips cleanly. */
         {
             rfc_metadata m26 = {icc, sizeof(icc), RFC_ORIENTATION_ROTATE_90, 0u,
-                                {0}, raw_exif, sizeof(raw_exif), NULL, 0u};
+                                {0}, raw_exif, sizeof(raw_exif), NULL, 0u, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
             rfc_frame f26 = {0};
             fill_pattern_frame(&f26, 8u, 8u, RFC_SAMPLE_RGB8, RFC_ALPHA_NONE,
                                8u, 0, &m26, &alloc);
@@ -1619,7 +1619,7 @@ static void test_metadata_colorimetry_and_orientation(void) {
         init_exec(&exec, &st, &alloc, NULL, 1u);
 
         rfc_metadata meta = {NULL, 0u, RFC_ORIENTATION_NORMAL, 0u, {0},
-                             NULL, 0u, NULL, 0u};
+                             NULL, 0u, NULL, 0u, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
         meta.color.has_cicp = 1u;
         meta.color.cicp[0] = 9u;
         meta.color.cicp[1] = 16u;
@@ -1679,7 +1679,7 @@ static void test_metadata_colorimetry_and_orientation(void) {
         rfc_encoded bad_e = {0};
         rfc_frame fbad = {0};
         rfc_metadata m_gama = {NULL, 0u, RFC_ORIENTATION_NORMAL, 0u, {0},
-                               NULL, 0u, NULL, 0u};
+                               NULL, 0u, NULL, 0u, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
         m_gama.color.has_gama = 1u;
         m_gama.color.gama_scaled = 45455u;
         fill_pattern_frame(&fbad, 4u, 4u, RFC_SAMPLE_RGB8, RFC_ALPHA_NONE, 8u,
@@ -1725,7 +1725,7 @@ static void test_metadata_colorimetry_and_orientation(void) {
         uint8_t ex_no_ori[26];
         build_le_exif_no_ori(ex_no_ori);
         rfc_metadata meta = {NULL, 0u, RFC_ORIENTATION_ROTATE_180, 0u, {0},
-                             ex_no_ori, sizeof(ex_no_ori), NULL, 0u};
+                             ex_no_ori, sizeof(ex_no_ori), NULL, 0u, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
         rfc_frame fr = {0};
         fill_pattern_frame(&fr, 8u, 8u, RFC_SAMPLE_RGB8, RFC_ALPHA_NONE, 8u,
                            0, &meta, &alloc);

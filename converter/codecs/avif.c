@@ -1474,7 +1474,7 @@ static rfc_status avif_extract_metadata_from_image(const avifImage *img,
     rfc_metadata cap_chk = {
         img->icc.data, img->icc.size, out_meta->orientation, 0u, out_meta->color,
         img->exif.data, img->exif.size, img->xmp.data, img->xmp.size
-    };
+    , 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
     rfc_status st = rfc_limits_check_metadata(limits, &cap_chk);
     if (st != RFC_OK) {
         return st;
@@ -2139,7 +2139,7 @@ static rfc_status avif_validate_encode_input(
     }
 
     rfc_metadata check_m = {eff_icc, eff_icc_len, eff_ori, 0u, eff_color,
-                            eff_exif, eff_exif_len, eff_xmp, eff_xmp_len};
+                            eff_exif, eff_exif_len, eff_xmp, eff_xmp_len, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
     st = rfc_limits_check_metadata(limits, &check_m);
     if (st != RFC_OK) {
         return st;

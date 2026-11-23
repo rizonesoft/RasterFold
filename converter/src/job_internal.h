@@ -653,6 +653,17 @@ void rfc_sha256_init(rfc_sha256_ctx *ctx);
 void rfc_sha256_update(rfc_sha256_ctx *ctx, const void *data, size_t len);
 void rfc_sha256_final(rfc_sha256_ctx *ctx, uint8_t out_hash[32]);
 
+rfc_status rfc_frames_hash_sha256_ex(const rfc_frame *frames,
+                                     size_t frame_count,
+                                     int include_windows,
+                                     uint8_t out_hash[32]);
+rfc_status rfc_verify_frames_equal_ex(const rfc_frame *expected,
+                                      size_t expected_count,
+                                      const rfc_frame *actual,
+                                      size_t actual_count,
+                                      int compare_windows,
+                                      rfc_sample_mismatch *out_mismatch);
+
 typedef rfc_status (*rfc_history_build_line_fn)(const uint8_t *existing,
                                                 size_t existing_len,
                                                 int exists,

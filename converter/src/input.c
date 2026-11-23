@@ -1195,6 +1195,193 @@ static rfc_status heif_stream_read(void *ctx, uint64_t off, uint8_t *dst,
     return ss->read_at(ss->ctx, off, dst, n, got);
 }
 
+/* Bounded seek-based OpenEXR header scan for layout-free admission sizing.
+ * Scans past leading attributes larger than the 16 KiB sniff prefix (e.g., an
+ * embedded iccProfile) using only small stack reads and zero heap allocations.
+ * Rejects deep, multipart, non-v2, invalid dataWindow, and non-{R,G,B[,A]}
+ * or mixed-type/sub-sampled channel lists so only valid single-part flat RGB/
+ * RGBA HALF/FLOAT inputs populate geo->has_geometry. */
+static void sniff_exr_geometry_stream(const seek_stream *ss,
+                                      const uint8_t *b,
+                                      size_t len,
+                                      rfc_sniff_geometry *geo) {
+    if (!ss || !ss->read_at || !b || len < 8u || geo->has_geometry) {
+        return;
+    }
+    uint32_t ver = rd32le(b + 4u);
+    if ((ver & 0xFFu) != 2u || (ver & ~0x06FFu) != 0u) {
+        return;
+    }
+    uint64_t off = 8u;
+    int saw_dw = 0;
+    int saw_ch = 0;
+    uint32_t w = 0u, h = 0u;
+    int ch_count = 0;
+    uint32_t ptype = 0u;
+
+    for (unsigned attr_idx = 0u; attr_idx < 4096u; attr_idx++) {
+        if (ss->size_known && off >= ss->total_size) {
+            return;
+        }
+        uint8_t hdr[520];
+        size_t got = 0u;
+        if (ss->read_at(ss->ctx, off, hdr, sizeof(hdr), &got) != RFC_OK ||
+            got == 0u) {
+            return;
+        }
+        if (hdr[0] == 0u) {
+            break;
+        }
+        size_t nlen = 0u;
+        while (nlen < got && nlen <= 255u && hdr[nlen] != 0u) {
+            nlen++;
+        }
+        if (nlen == 0u || nlen > 255u || nlen >= got || hdr[nlen] != 0u) {
+            return;
+        }
+        size_t tstart = nlen + 1u;
+        size_t tlen = 0u;
+        while (tstart + tlen < got && tlen <= 255u &&
+               hdr[tstart + tlen] != 0u) {
+            tlen++;
+        }
+        if (tlen == 0u || tlen > 255u || tstart + tlen >= got ||
+            hdr[tstart + tlen] != 0u) {
+            return;
+        }
+        size_t sz_pos = tstart + tlen + 1u;
+        if (sz_pos + 4u > got) {
+            return;
+        }
+        uint32_t asz = rd32le(hdr + sz_pos);
+        if (asz > 0x7FFFFFFFu) {
+            return;
+        }
+        uint64_t val_off = off + (uint64_t)(sz_pos + 4u);
+        if (val_off < off || (uint64_t)asz > UINT64_MAX - val_off) {
+            return;
+        }
+        if (ss->size_known && val_off + (uint64_t)asz > ss->total_size) {
+            return;
+        }
+
+        if (nlen == 10u && memcmp(hdr, "dataWindow", 10u) == 0 &&
+            tlen == 5u && memcmp(hdr + tstart, "box2i", 5u) == 0 &&
+            asz == 16u) {
+            uint8_t db[16];
+            size_t dgot = 0u;
+            if (ss->read_at(ss->ctx, val_off, db, 16u, &dgot) != RFC_OK ||
+                dgot != 16u) {
+                return;
+            }
+            int32_t x0 = (int32_t)rd32le(db);
+            int32_t y0 = (int32_t)rd32le(db + 4u);
+            int32_t x1 = (int32_t)rd32le(db + 8u);
+            int32_t y1 = (int32_t)rd32le(db + 12u);
+            if (x0 > x1 || y0 > y1) {
+                return;
+            }
+            int64_t dw_w = (int64_t)x1 - (int64_t)x0 + 1;
+            int64_t dw_h = (int64_t)y1 - (int64_t)y0 + 1;
+            if (dw_w <= 0 || dw_h <= 0 || dw_w > (int64_t)RFC_MAX_DIMENSION ||
+                dw_h > (int64_t)RFC_MAX_DIMENSION) {
+                return;
+            }
+            w = (uint32_t)dw_w;
+            h = (uint32_t)dw_h;
+            saw_dw = 1;
+        } else if (nlen == 8u && memcmp(hdr, "channels", 8u) == 0 &&
+                   tlen == 6u && memcmp(hdr + tstart, "chlist", 6u) == 0 &&
+                   asz >= 18u && asz <= 1024u) {
+            uint8_t cb[1024];
+            size_t cgot = 0u;
+            if (ss->read_at(ss->ctx, val_off, cb, (size_t)asz, &cgot) !=
+                    RFC_OK ||
+                cgot != (size_t)asz) {
+                return;
+            }
+            size_t cp = 0u;
+            unsigned mask = 0u;
+            int count = 0;
+            uint32_t first_pt = 0u;
+            int bad = 0;
+            while (cp < (size_t)asz && cb[cp] != 0u) {
+                size_t cn_start = cp;
+                while (cp < (size_t)asz && cb[cp] != 0u) {
+                    cp++;
+                }
+                if (cp >= (size_t)asz || cp + 17u > (size_t)asz) {
+                    bad = 1;
+                    break;
+                }
+                size_t cn_len = cp - cn_start;
+                uint32_t cpt = rd32le(cb + cp + 1u);
+                int32_t xs = (int32_t)rd32le(cb + cp + 9u);
+                int32_t ys = (int32_t)rd32le(cb + cp + 13u);
+                if (cn_len != 1u || xs != 1 || ys != 1 ||
+                    (cpt != 1u && cpt != 2u)) {
+                    bad = 1;
+                    break;
+                }
+                unsigned bit = 0u;
+                char c0 = (char)cb[cn_start];
+                if (c0 == 'R') {
+                    bit = 1u;
+                } else if (c0 == 'G') {
+                    bit = 2u;
+                } else if (c0 == 'B') {
+                    bit = 4u;
+                } else if (c0 == 'A') {
+                    bit = 8u;
+                } else {
+                    bad = 1;
+                    break;
+                }
+                if ((mask & bit) != 0u) {
+                    bad = 1;
+                    break;
+                }
+                if (count == 0) {
+                    first_pt = cpt;
+                } else if (cpt != first_pt) {
+                    bad = 1;
+                    break;
+                }
+                mask |= bit;
+                count++;
+                cp += 17u;
+            }
+            if (!bad && cp + 1u == (size_t)asz && cb[cp] == 0u &&
+                ((count == 3 && mask == 7u) || (count == 4 && mask == 15u))) {
+                ch_count = count;
+                ptype = first_pt;
+                saw_ch = 1;
+            } else {
+                return;
+            }
+        }
+
+        off = val_off + (uint64_t)asz;
+        if (saw_dw && saw_ch) {
+            break;
+        }
+    }
+
+    if (!saw_dw || !saw_ch) {
+        return;
+    }
+    geo->width = w;
+    geo->height = h;
+    if (ptype == 1u) {
+        geo->format = (ch_count == 4) ? RFC_SAMPLE_RGBA_HALF
+                                      : RFC_SAMPLE_RGB_HALF;
+    } else {
+        geo->format = (ch_count == 4) ? RFC_SAMPLE_RGBA_FLOAT
+                                      : RFC_SAMPLE_RGB_FLOAT;
+    }
+    geo->has_geometry = 1;
+}
+
 /* HEIF/HEIC: the geometry the shared ISOBMFF reader (the one the HEIF
  * adapter runs) gives for the primary picture. Admission sizes and limits
  * the coded picture, which the system decoder decodes in full before any
@@ -1352,6 +1539,7 @@ static rfc_format_id sniff_stream_core(const seek_stream *ss,
     else if (len >= 8u && b[0] == 0x76u && b[1] == 0x2Fu && b[2] == 0x31u &&
              b[3] == 0x01u) {
         detected = RFC_FORMAT_OPENEXR;
+        sniff_exr_geometry_stream(ss, b, len, geo);
     }
     /* 13. Non-TIFF Camera RAW magics (RAF, MRW, X3F, CRW) */
     else if ((len >= 15u && memcmp(b, "FUJIFILMCCD-RAW", 15) == 0) ||

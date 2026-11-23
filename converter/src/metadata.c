@@ -755,6 +755,49 @@ rfc_status rfc_metadata_check_preflight(rfc_format_id target_format,
     return RFC_OK;
 }
 
+static int box_is_canonical(const rfc_window_box *b, uint32_t w, uint32_t h) {
+    return b->x_min == 0 && b->y_min == 0 &&
+           (int64_t)b->x_max == (int64_t)w - 1 &&
+           (int64_t)b->y_max == (int64_t)h - 1;
+}
+
+static int meta_has_non_canonical_windows(const rfc_metadata *m,
+                                          const rfc_layout *lay) {
+    if (!m || !m->has_windows) {
+        return 0;
+    }
+    if (lay && lay->width > 0u && lay->height > 0u) {
+        return !(box_is_canonical(&m->data_window, lay->width, lay->height) &&
+                 box_is_canonical(&m->display_window, lay->width, lay->height));
+    }
+    if (m->data_window.x_min != 0 || m->data_window.y_min != 0 ||
+        m->display_window.x_min != 0 || m->display_window.y_min != 0 ||
+        m->data_window.x_max != m->display_window.x_max ||
+        m->data_window.y_max != m->display_window.y_max) {
+        return 1;
+    }
+    return 0;
+}
+
+static int has_non_canonical_windows(const rfc_metadata *container_meta,
+                                     const rfc_frame *frames,
+                                     size_t frame_count) {
+    const rfc_layout *first_lay =
+        (frames && frame_count > 0u) ? &frames[0].layout : NULL;
+    if (meta_has_non_canonical_windows(container_meta, first_lay)) {
+        return 1;
+    }
+    if (frames) {
+        for (size_t i = 0u; i < frame_count; i++) {
+            if (meta_has_non_canonical_windows(&frames[i].metadata,
+                                               &frames[i].layout)) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 rfc_status rfc_metadata_check_source_preflight(rfc_format_id target_format,
                                                rfc_metadata_policy policy,
                                                rfc_exactness_class exactness,
@@ -783,6 +826,19 @@ rfc_status rfc_metadata_check_source_preflight(rfc_format_id target_format,
         acknowledged_unsupported, rep);
     if (st != RFC_OK) {
         return st;
+    }
+    if (target_format != RFC_FORMAT_OPENEXR &&
+        policy == RFC_META_POLICY_PRESERVE &&
+        has_non_canonical_windows(src_meta, src_frames, src_frame_count)) {
+        const rfc_capability *cap = rfc_registry_find(target_format);
+        rep->outcome = RFC_VERIFY_META_UNSUPPORTED_ITEMS_NAMED;
+        meta_copy_cstr(rep->detail, sizeof(rep->detail), "target format ");
+        meta_append_cstr(rep->detail, sizeof(rep->detail),
+                         cap ? cap->name : "unknown");
+        meta_append_cstr(rep->detail, sizeof(rep->detail),
+                         " cannot carry non-canonical OpenEXR dataWindow/"
+                         "displayWindow geometry");
+        return RFC_ERR_METADATA_POLICY;
     }
     if (qoi_linear_only) {
         rep->present_source_items = present;

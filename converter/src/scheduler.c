@@ -1818,10 +1818,10 @@ rfc_status rfc_scheduler_submit(rfc_scheduler *sched,
 
     /* Decoding work scales with the frame, not the compressed size: when the
      * caller gave neither a layout nor a working-set estimate, size a PNG,
-     * JPEG, TIFF, GIF, HEIF, HEIC or QOI job from the geometry the sniff read
-     * (byte-identical copies and JPEG XL original-byte reconstruction keep
-     * their source-size reservations; an explicit estimate keeps its caller's
-     * sizing). */
+     * JPEG, TIFF, GIF, HEIF, HEIC, QOI, JPEG 2000 or OpenEXR job from the
+     * geometry the sniff read (byte-identical copies and JPEG XL original-byte
+     * reconstruction keep their source-size reservations unless the format
+     * verifies via geometry; an explicit estimate keeps its caller's sizing). */
     rfc_job_spec geo_spec;
     rfc_layout geo_layout;
     if (!spec->source_layout && spec->expected_working_set_bytes == 0u &&
@@ -1832,7 +1832,8 @@ rfc_status rfc_scheduler_submit(rfc_scheduler *sched,
          eff_source_format == RFC_FORMAT_HEIF ||
          eff_source_format == RFC_FORMAT_HEIC ||
          eff_source_format == RFC_FORMAT_QOI ||
-         eff_source_format == RFC_FORMAT_JPEG2000)) {
+         eff_source_format == RFC_FORMAT_JPEG2000 ||
+         eff_source_format == RFC_FORMAT_OPENEXR)) {
         rfc_sniff_geometry geo;
         memset(&geo, 0, sizeof(geo));
         if (spec->io_source) {
@@ -1855,22 +1856,34 @@ rfc_status rfc_scheduler_submit(rfc_scheduler *sched,
              geo_ex == RFC_EXACT_COEFFICIENT_EXACT ||
              (geo_ex == RFC_EXACT_BYTE_IDENTICAL &&
               (eff_source_format == RFC_FORMAT_QOI ||
-               eff_source_format == RFC_FORMAT_JPEG2000))) &&
+               eff_source_format == RFC_FORMAT_JPEG2000 ||
+               eff_source_format == RFC_FORMAT_OPENEXR))) &&
             geo.has_geometry) {
             memset(&geo_layout, 0, sizeof(geo_layout));
             geo_layout.format = geo.format;
-            geo_layout.alpha = (geo.format == RFC_SAMPLE_RGBA8 ||
-                                geo.format == RFC_SAMPLE_RGBA16)
-                                   ? RFC_ALPHA_STRAIGHT
-                                   : RFC_ALPHA_NONE;
+            if (geo.format == RFC_SAMPLE_RGBA8 ||
+                geo.format == RFC_SAMPLE_RGBA16) {
+                geo_layout.alpha = RFC_ALPHA_STRAIGHT;
+            } else if (geo.format == RFC_SAMPLE_RGBA_HALF ||
+                       geo.format == RFC_SAMPLE_RGBA_FLOAT) {
+                geo_layout.alpha = RFC_ALPHA_PREMULTIPLIED;
+            } else {
+                geo_layout.alpha = RFC_ALPHA_NONE;
+            }
             geo_layout.width = geo.width;
             geo_layout.height = geo.height;
-            geo_layout.bits_per_sample =
-                (geo.format == RFC_SAMPLE_GRAY16 ||
-                 geo.format == RFC_SAMPLE_RGB16 ||
-                 geo.format == RFC_SAMPLE_RGBA16)
-                    ? 16u
-                    : 8u;
+            if (geo.format == RFC_SAMPLE_RGB_FLOAT ||
+                geo.format == RFC_SAMPLE_RGBA_FLOAT) {
+                geo_layout.bits_per_sample = 32u;
+            } else if (geo.format == RFC_SAMPLE_GRAY16 ||
+                       geo.format == RFC_SAMPLE_RGB16 ||
+                       geo.format == RFC_SAMPLE_RGBA16 ||
+                       geo.format == RFC_SAMPLE_RGB_HALF ||
+                       geo.format == RFC_SAMPLE_RGBA_HALF) {
+                geo_layout.bits_per_sample = 16u;
+            } else {
+                geo_layout.bits_per_sample = 8u;
+            }
             if (rfc_layout_normalize_stride(&geo_layout, &geo_layout) !=
                 RFC_OK) {
                 geo_layout.stride_bytes = 0u;

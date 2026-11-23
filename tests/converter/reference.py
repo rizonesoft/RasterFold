@@ -289,11 +289,11 @@ PROVENANCE_TABLE: tuple[dict[str, Any], ...] = (
         "converter_provider": "OpenEXR (bundled, pinned by D10 T01 \u00a72)",
         "pinned_package_ids": ("openexr", "imath", "openjph", "libdeflate"),
         "verification_path": "fresh-session-decode",
-        "reference_decoder_kind": "independent-pure-python-uncompressed",
+        "reference_decoder_kind": "independent-pure-python",
         "shares_c_library_with_converter": False,
         "claims_independent_decoder": True,
-        "coverage_state": "executable-in-d10-t01-s4",
-        "provenance_note": "Clean-room pure-Python uncompressed NO_COMPRESSION=0 HALF/FLOAT parser preserving -0.0 and NaN payloads; compressed EXR uses OpenEXRCore in D10 T02 s10.",
+        "coverage_state": "executable-in-d10-t02-s10",
+        "provenance_note": "Clean-room pure-Python OpenEXR NO_COMPRESSION=0 and ZIP=3 specification encoder/decoder preserving exact IEEE-754 half/float bits, dataWindow/displayWindow, and iccProfile; other OpenEXR compressions (RLE/ZIPS/PIZ/HTJ2K/ZSTD/tiled) use fresh pinned OpenEXRCore sessions reported separately.",
     },
     {
         "format_name": "camera-raw",
@@ -410,6 +410,7 @@ def validate_provenance_table() -> dict[str, dict[str, Any]]:
             "executable-in-d10-t02-s7",
             "executable-in-d10-t02-s8",
             "executable-in-d10-t02-s9",
+            "executable-in-d10-t02-s10",
             "provenance-only-pending-adapter",
         ):
             raise AssertionError(f"{name}: invalid coverage_state {row['coverage_state']!r}")
@@ -962,27 +963,89 @@ def decode_png(blob: bytes) -> tuple[int, int, int, int, bytes]:
     return width, height, ch, bit_depth, bytes(native)
 
 
-# ---------------------------------------------------------------- OpenEXR (uncompressed NO_COMPRESSION=0 scanline)
+# ---------------------------------------------------------------- OpenEXR (NO_COMPRESSION=0 and ZIP=3 scanline)
 
-def encode_openexr_uncompressed(
+def _exr_zip_compress(raw: bytes) -> tuple[bytes, bool]:
+    """OpenEXR ZIP byte-reordering + delta predictor + zlib deflate.
+    Returns (payload, was_compressed). Per OpenEXR spec, stores raw bytes
+    when deflate does not shrink the block."""
+    n = len(raw)
+    if n == 0:
+        return b"", False
+    reordered = bytearray(n)
+    half = (n + 1) // 2
+    reordered[:half] = raw[0::2]
+    reordered[half:] = raw[1::2]
+    pred = bytearray(n)
+    pred[0] = reordered[0]
+    p = reordered[0]
+    for i in range(1, n):
+        cur = reordered[i]
+        pred[i] = (cur - p + 128) & 0xFF
+        p = cur
+    comp = zlib.compress(bytes(pred))
+    if len(comp) < n:
+        return comp, True
+    return raw, False
+
+
+def _exr_zip_decompress(payload: bytes, unpacked_size: int) -> tuple[bytes, bool]:
+    """Inverse OpenEXR ZIP chunk decoder. Returns (raw_bytes, was_compressed)."""
+    if len(payload) == unpacked_size:
+        return payload, False
+    if len(payload) > unpacked_size:
+        raise ValueError("OpenEXR ZIP chunk packed size exceeds unpacked size")
+    buf = bytearray(zlib.decompress(payload))
+    if len(buf) != unpacked_size:
+        raise ValueError("OpenEXR ZIP chunk decompressed size mismatch")
+    for i in range(1, unpacked_size):
+        buf[i] = (buf[i - 1] + buf[i] - 128) & 0xFF
+    out = bytearray(unpacked_size)
+    half = (unpacked_size + 1) // 2
+    out[0::2] = buf[:half]
+    out[1::2] = buf[half:]
+    return bytes(out), True
+
+
+def encode_openexr_ex(
     width: int,
     height: int,
     channels: tuple[str, ...],
     pixel_type: int,  # 1=HALF (uint16), 2=FLOAT (uint32)
     interleaved_words: bytes,
+    *,
+    compression: int = 0,  # 0=NO_COMPRESSION, 3=ZIP
+    data_window: tuple[int, int, int, int] | None = None,
+    display_window: tuple[int, int, int, int] | None = None,
+    icc_profile: bytes | None = None,
+    icc_type: str = "iccProfile",
+    pixel_aspect_ratio: float = 1.0,
+    screen_window_center: tuple[float, float] = (0.0, 0.0),
+    screen_window_width: float = 1.0,
+    extra_attrs: list[tuple[str, str, bytes]] | None = None,
 ) -> bytes:
-    """Clean-room single-part uncompressed scanline OpenEXR encoder preserving raw float bits."""
+    """Clean-room single-part scanline OpenEXR encoder supporting NONE (0) and ZIP (3)."""
     if pixel_type not in (1, 2):
         raise ValueError("pixel_type must be 1 (HALF) or 2 (FLOAT)")
+    if compression not in (0, 3):
+        raise ValueError("compression must be 0 (NONE) or 3 (ZIP)")
+    if width <= 0 or height <= 0:
+        raise ValueError("EXR width/height must be positive")
     word_bytes = 2 if pixel_type == 1 else 4
     ch_names = sorted(channels)
     if len(interleaved_words) != width * height * len(channels) * word_bytes:
         raise ValueError("EXR pixel word buffer length mismatch")
+    if data_window is None:
+        data_window = (0, 0, width - 1, height - 1)
+    else:
+        if (data_window[2] - data_window[0] + 1 != width) or (data_window[3] - data_window[1] + 1 != height):
+            raise ValueError("data_window extents do not match width/height")
+    if display_window is None:
+        display_window = data_window
 
     chlist = bytearray()
     for cname in ch_names:
         chlist.extend(cname.encode("ascii") + b"\x00")
-        # OpenEXR chlist item: int32 pixel_type, uint8 pLinear, 3 reserved bytes, int32 xSampling, int32 ySampling (16B).
         chlist.extend(struct.pack("<IB3xii", pixel_type, 0, 1, 1))
     chlist.append(0)
 
@@ -996,44 +1059,61 @@ def encode_openexr_uncompressed(
             + val
         )
 
-    dw = struct.pack("<iiii", 0, 0, width - 1, height - 1)
     hdr = bytearray(struct.pack("<II", 20000630, 2))
+    if icc_profile is not None:
+        hdr.extend(attr("iccProfile", icc_type, icc_profile))
+    if extra_attrs:
+        for ename, etype, eval_bytes in extra_attrs:
+            hdr.extend(attr(ename, etype, eval_bytes))
     hdr.extend(attr("channels", "chlist", bytes(chlist)))
-    hdr.extend(attr("compression", "compression", bytes((0,))))
-    hdr.extend(attr("dataWindow", "box2i", dw))
-    hdr.extend(attr("displayWindow", "box2i", dw))
+    hdr.extend(attr("compression", "compression", bytes((compression,))))
+    hdr.extend(attr("dataWindow", "box2i", struct.pack("<iiii", *data_window)))
+    hdr.extend(attr("displayWindow", "box2i", struct.pack("<iiii", *display_window)))
     hdr.extend(attr("lineOrder", "lineOrder", bytes((0,))))
-    hdr.extend(attr("pixelAspectRatio", "float", struct.pack("<f", 1.0)))
-    hdr.extend(attr("screenWindowCenter", "v2f", struct.pack("<ff", 0.0, 0.0)))
-    hdr.extend(attr("screenWindowWidth", "float", struct.pack("<f", 1.0)))
+    hdr.extend(attr("pixelAspectRatio", "float", struct.pack("<f", pixel_aspect_ratio)))
+    hdr.extend(attr("screenWindowCenter", "v2f", struct.pack("<ff", screen_window_center[0], screen_window_center[1])))
+    hdr.extend(attr("screenWindowWidth", "float", struct.pack("<f", screen_window_width)))
     hdr.append(0)
 
+    lines_per_chunk = 1 if compression == 0 else 16
+    chunk_count = (height + lines_per_chunk - 1) // lines_per_chunk
     offset_table_pos = len(hdr)
-    hdr.extend(b"\x00" * (8 * height))
+    hdr.extend(b"\x00" * (8 * chunk_count))
     out = bytearray(hdr)
 
     ch_order = {c: idx for idx, c in enumerate(channels)}
     num_ch = len(channels)
-    scan_bytes = len(ch_names) * width * word_bytes
-    for y in range(height):
-        struct.pack_into("<Q", out, offset_table_pos + y * 8, len(out))
-        out.extend(struct.pack("<iI", y, scan_bytes))
-        row_base = y * width * num_ch * word_bytes
-        for cname in ch_names:
-            cidx = ch_order[cname]
-            for x in range(width):
-                w_off = row_base + (x * num_ch + cidx) * word_bytes
-                out.extend(interleaved_words[w_off : w_off + word_bytes])
+    y0 = data_window[1]
+    for ci in range(chunk_count):
+        y_start = ci * lines_per_chunk
+        y_lines = min(lines_per_chunk, height - y_start)
+        raw_chunk = bytearray()
+        for dy in range(y_lines):
+            row_base = (y_start + dy) * width * num_ch * word_bytes
+            for cname in ch_names:
+                cidx = ch_order[cname]
+                for x in range(width):
+                    w_off = row_base + (x * num_ch + cidx) * word_bytes
+                    raw_chunk.extend(interleaved_words[w_off : w_off + word_bytes])
+        if compression == 3:
+            payload, _ = _exr_zip_compress(bytes(raw_chunk))
+        else:
+            payload = bytes(raw_chunk)
+        struct.pack_into("<Q", out, offset_table_pos + ci * 8, len(out))
+        out.extend(struct.pack("<iI", y0 + y_start, len(payload)))
+        out.extend(payload)
     return bytes(out)
 
 
-def decode_openexr_uncompressed(blob: bytes) -> tuple[int, int, tuple[str, ...], int, bytes]:
-    """Clean-room single-part uncompressed scanline OpenEXR decoder preserving exact float bits."""
+def decode_openexr_ex(blob: bytes) -> dict[str, Any]:
+    """Clean-room single-part scanline OpenEXR decoder supporting NONE (0) and ZIP (3)."""
     if len(blob) < 8:
         raise ValueError("truncated OpenEXR header")
     magic, version = struct.unpack_from("<II", blob, 0)
     if magic != 20000630 or (version & 0xFF) != 2:
         raise ValueError("invalid OpenEXR header")
+    if (version & ~0x04FF) != 0:
+        raise ValueError("pure-Python EXR oracle only decodes single-part flat scanline EXR")
     pos = 8
     attrs: dict[str, tuple[str, bytes]] = {}
     while True:
@@ -1060,18 +1140,23 @@ def decode_openexr_uncompressed(blob: bytes) -> tuple[int, int, tuple[str, ...],
         pos = v_start + alen
     pos += 1  # end-of-header null byte
 
-    for req in ("compression", "dataWindow", "channels"):
+    for req in ("compression", "dataWindow", "displayWindow", "channels", "lineOrder"):
         if req not in attrs:
             raise ValueError(f"missing required OpenEXR header attribute {req!r}")
-    if attrs["compression"][1] != b"\x00":
-        raise ValueError("pure-Python EXR oracle only decodes NO_COMPRESSION=0")
-    if len(attrs["dataWindow"][1]) != 16:
-        raise ValueError("invalid OpenEXR dataWindow")
-    x0, y0, x1, y1 = struct.unpack("<iiii", attrs["dataWindow"][1])
+    if len(attrs["compression"][1]) != 1:
+        raise ValueError("invalid OpenEXR compression attribute")
+    comp = attrs["compression"][1][0]
+    if comp not in (0, 3):
+        raise ValueError(f"pure-Python EXR oracle decodes NONE(0) and ZIP(3), got {comp}")
+    if len(attrs["dataWindow"][1]) != 16 or len(attrs["displayWindow"][1]) != 16:
+        raise ValueError("invalid OpenEXR window box")
+    dw = struct.unpack("<iiii", attrs["dataWindow"][1])
+    disp = struct.unpack("<iiii", attrs["displayWindow"][1])
+    x0, y0, x1, y1 = dw
     width = x1 - x0 + 1
     height = y1 - y0 + 1
-    if width <= 0 or height <= 0:
-        raise ValueError("invalid OpenEXR dimensions")
+    if width <= 0 or height <= 0 or disp[2] < disp[0] or disp[3] < disp[1]:
+        raise ValueError("invalid OpenEXR dimensions or displayWindow")
 
     cb = attrs["channels"][1]
     cp = 0
@@ -1081,7 +1166,9 @@ def decode_openexr_uncompressed(blob: bytes) -> tuple[int, int, tuple[str, ...],
         if ce < 0 or ce + 17 > len(cb):
             raise ValueError("truncated OpenEXR channel definition")
         cname = cb[cp:ce].decode("ascii")
-        ptype = struct.unpack_from("<I", cb, ce + 1)[0]
+        ptype, _plin, xs, ys = struct.unpack_from("<IB3xii", cb, ce + 1)
+        if xs != 1 or ys != 1:
+            raise ValueError("sub-sampled EXR channels unsupported")
         exr_channels.append((cname, ptype))
         cp = ce + 17
     if cp >= len(cb) or cb[cp] != 0 or not exr_channels:
@@ -1091,31 +1178,116 @@ def decode_openexr_uncompressed(blob: bytes) -> tuple[int, int, tuple[str, ...],
         raise ValueError("unsupported OpenEXR pixel type")
     word_bytes = 2 if pixel_type == 1 else 4
 
-    table_bytes = height * 8
+    lines_per_chunk = 1 if comp == 0 else 16
+    chunk_count = (height + lines_per_chunk - 1) // lines_per_chunk
+    table_bytes = chunk_count * 8
     if pos + table_bytes > len(blob):
         raise ValueError("truncated OpenEXR scanline offset table")
-    offsets = struct.unpack_from(f"<{height}Q", blob, pos)
+    offsets = struct.unpack_from(f"<{chunk_count}Q", blob, pos)
     table_end = pos + table_bytes
 
     num_ch = len(exr_channels)
-    expected = width * num_ch * word_bytes
+    scan_bytes = width * num_ch * word_bytes
     out = bytearray(width * height * num_ch * word_bytes)
-    for y_idx, off in enumerate(offsets):
+    compressed_chunks = 0
+    raw_chunks = 0
+    for ci, off in enumerate(offsets):
         if off < table_end or off + 8 > len(blob):
-            raise ValueError("truncated OpenEXR scanline header")
+            raise ValueError("truncated OpenEXR chunk header")
         y_coord, dsize = struct.unpack_from("<iI", blob, off)
-        if y_coord - y0 != y_idx or dsize != expected:
-            raise ValueError("EXR scanline mismatch")
+        y_start = ci * lines_per_chunk
+        y_lines = min(lines_per_chunk, height - y_start)
+        unpacked_size = y_lines * scan_bytes
+        if y_coord - y0 != y_start:
+            raise ValueError("EXR chunk y coordinate mismatch")
         s_off = off + 8
-        if s_off + expected > len(blob):
-            raise ValueError("truncated OpenEXR scanline payload")
-        for cidx in range(num_ch):
-            for x in range(width):
-                w = blob[s_off : s_off + word_bytes]
-                s_off += word_bytes
-                dst = ((y_idx * width + x) * num_ch + cidx) * word_bytes
-                out[dst : dst + word_bytes] = w
-    return width, height, tuple(c for c, _ in exr_channels), pixel_type, bytes(out)
+        if s_off + dsize > len(blob):
+            raise ValueError("truncated OpenEXR chunk payload")
+        payload = blob[s_off : s_off + dsize]
+        if comp == 3:
+            raw_chunk, was_comp = _exr_zip_decompress(payload, unpacked_size)
+            if was_comp:
+                compressed_chunks += 1
+            else:
+                raw_chunks += 1
+        else:
+            if dsize != unpacked_size:
+                raise ValueError("EXR uncompressed chunk size mismatch")
+            raw_chunk = payload
+            raw_chunks += 1
+        rp = 0
+        for dy in range(y_lines):
+            y_idx = y_start + dy
+            for cidx in range(num_ch):
+                for x in range(width):
+                    w_bytes = raw_chunk[rp : rp + word_bytes]
+                    rp += word_bytes
+                    dst = ((y_idx * width + x) * num_ch + cidx) * word_bytes
+                    out[dst : dst + word_bytes] = w_bytes
+
+    ch_tuple = tuple(c for c, _ in exr_channels)
+    icc_type: str | None = None
+    icc_bytes: bytes | None = None
+    if "iccProfile" in attrs:
+        icc_type, icc_bytes = attrs["iccProfile"]
+    par = struct.unpack("<f", attrs["pixelAspectRatio"][1])[0] if "pixelAspectRatio" in attrs and len(attrs["pixelAspectRatio"][1]) == 4 else None
+    swc = struct.unpack("<ff", attrs["screenWindowCenter"][1]) if "screenWindowCenter" in attrs and len(attrs["screenWindowCenter"][1]) == 8 else None
+    sww = struct.unpack("<f", attrs["screenWindowWidth"][1])[0] if "screenWindowWidth" in attrs and len(attrs["screenWindowWidth"][1]) == 4 else None
+
+    # Build canonical R,G,B[,A] interleaved bytes when channel set is RGB or RGBA.
+    canon_bytes: bytes | None = None
+    if set(ch_tuple) == {"R", "G", "B"} or set(ch_tuple) == {"R", "G", "B", "A"}:
+        want_order = ("R", "G", "B", "A") if "A" in ch_tuple else ("R", "G", "B")
+        idx_map = [ch_tuple.index(c) for c in want_order]
+        cbuf = bytearray(len(out))
+        px_stride = num_ch * word_bytes
+        for p_i in range(width * height):
+            src_base = p_i * px_stride
+            dst_base = p_i * px_stride
+            for out_c, in_c in enumerate(idx_map):
+                s = src_base + in_c * word_bytes
+                d = dst_base + out_c * word_bytes
+                cbuf[d : d + word_bytes] = out[s : s + word_bytes]
+        canon_bytes = bytes(cbuf)
+
+    return {
+        "width": width,
+        "height": height,
+        "channels": ch_tuple,
+        "pixel_type": pixel_type,
+        "compression": comp,
+        "data_window": dw,
+        "display_window": disp,
+        "icc_type": icc_type,
+        "icc_profile": icc_bytes,
+        "pixel_aspect_ratio": par,
+        "screen_window_center": swc,
+        "screen_window_width": sww,
+        "compressed_chunks": compressed_chunks,
+        "raw_chunks": raw_chunks,
+        "pixels": bytes(out),
+        "canonical_pixels": canon_bytes,
+        "attr_names": tuple(attrs.keys()),
+    }
+
+
+def encode_openexr_uncompressed(
+    width: int,
+    height: int,
+    channels: tuple[str, ...],
+    pixel_type: int,  # 1=HALF (uint16), 2=FLOAT (uint32)
+    interleaved_words: bytes,
+) -> bytes:
+    """Clean-room single-part uncompressed scanline OpenEXR encoder preserving raw float bits."""
+    return encode_openexr_ex(width, height, channels, pixel_type, interleaved_words, compression=0)
+
+
+def decode_openexr_uncompressed(blob: bytes) -> tuple[int, int, tuple[str, ...], int, bytes]:
+    """Clean-room single-part uncompressed scanline OpenEXR decoder preserving exact float bits."""
+    info = decode_openexr_ex(blob)
+    if info["compression"] != 0:
+        raise ValueError("pure-Python EXR uncompressed helper only decodes NO_COMPRESSION=0")
+    return info["width"], info["height"], info["channels"], info["pixel_type"], info["pixels"]
 
 
 def _is_strict_int(value: Any) -> bool:

@@ -454,7 +454,7 @@ static rfc_status prepare_encode_common(rfc_format_id fmt,
         out->eff_xmp_len > 0u) {
         rfc_metadata check_m = {out->eff_icc, out->eff_icc_len, out->eff_ori, 0u,
                                 out->eff_color, out->eff_exif, out->eff_exif_len,
-                                out->eff_xmp, out->eff_xmp_len};
+                                out->eff_xmp, out->eff_xmp_len, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
         st = rfc_limits_check_metadata(lim, &check_m);
         if (st != RFC_OK) {
             return st;
@@ -3010,7 +3010,7 @@ static rfc_status pnm_decode(void *session,
     }
 
     rfc_metadata meta = {NULL, 0u, RFC_ORIENTATION_UNSPECIFIED, 0u, {0},
-                         NULL, 0u, NULL, 0u};
+                         NULL, 0u, NULL, 0u, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
     rfc_frame *frames = NULL;
     size_t fcnt = 0u;
     st = alloc_single_frame(exec, &probe.first_frame, &meta, &frames, &fcnt,
@@ -3662,7 +3662,7 @@ static rfc_status pam_decode(void *session,
     }
 
     rfc_metadata meta = {NULL, 0u, RFC_ORIENTATION_UNSPECIFIED, 0u, {0},
-                         NULL, 0u, NULL, 0u};
+                         NULL, 0u, NULL, 0u, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
     rfc_frame *frames = NULL;
     size_t fcnt = 0u;
     st = alloc_single_frame(exec, &probe.first_frame, &meta, &frames, &fcnt,

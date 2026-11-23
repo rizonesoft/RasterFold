@@ -101,7 +101,7 @@ int main(int argc, char **argv) {
     uint8_t exif_b[8] = {'I', 'I', 0x2A, 0x00, 8, 0, 0, 0};
     uint8_t xmp_b[6] = {'<', 'x', '/', 'x', '>', '\n'};
     rfc_metadata meta = {icc, 4, RFC_ORIENTATION_NORMAL, 0, {0},
-                         exif_b, sizeof(exif_b), xmp_b, sizeof(xmp_b)};
+                         exif_b, sizeof(exif_b), xmp_b, sizeof(xmp_b), 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
     CHECK(rfc_frame_alloc(&frame, &good, &meta, &alloc) == RFC_OK);
     CHECK(frame.data_len == 36 && frame.metadata.icc && frame.metadata.icc != icc &&
           frame.metadata.icc_len == 4u &&
@@ -140,7 +140,8 @@ int main(int argc, char **argv) {
 
     /* Planned formats fail with RFC_ERR_PLANNED; usable formats without an
      * adapter registered fail with RFC_ERR_NO_ADAPTER. */
-    CHECK(rfc_registry_select(RFC_FORMAT_OPENEXR, RFC_MODE_READ) == RFC_ERR_PLANNED);
+    CHECK(rfc_registry_select(RFC_FORMAT_CAMERA_RAW, RFC_MODE_READ) == RFC_ERR_PLANNED);
+    CHECK(rfc_registry_select(RFC_FORMAT_OPENEXR, RFC_MODE_READ) == RFC_ERR_NO_ADAPTER);
     CHECK(rfc_registry_select(RFC_FORMAT_JPEG2000, RFC_MODE_READ) == RFC_ERR_NO_ADAPTER);
     CHECK(rfc_registry_select(RFC_FORMAT_QOI, RFC_MODE_READ) == RFC_ERR_NO_ADAPTER);
     CHECK(rfc_registry_select(RFC_FORMAT_AVIF, RFC_MODE_READ) == RFC_ERR_NO_ADAPTER);

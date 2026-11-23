@@ -494,7 +494,7 @@ rfc_status rfc_report_default_provider_config(
                           "SSE2/F16C + OpenJPH + libdeflate SIMD");
             copy_str_safe(out_config->threading_features,
                           sizeof(out_config->threading_features),
-                          "OpenEXRCore threads (budgeted)");
+                          "serial-deterministic (OpenEXRCore C11 chunk API)");
             break;
         case RFC_FORMAT_CAMERA_RAW:
         case RFC_FORMAT_DNG:

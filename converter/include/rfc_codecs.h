@@ -71,6 +71,14 @@ rfc_status rfc_codecs_unregister_jp2(void);
  * (NULL removes it), for deterministic mid-operation cancellation tests. */
 void rfc_codecs_jp2_set_hook_for_testing(void (*fn)(int phase));
 
+/* Register and unregister the shipped OpenEXR session adapter (D10 T02 s10). */
+rfc_status rfc_codecs_register_exr(void);
+rfc_status rfc_codecs_unregister_exr(void);
+
+/* Test seam: hook called during OpenEXR decode/encode chunk checkpoints
+ * (NULL removes it), for deterministic mid-operation cancellation tests. */
+void rfc_codecs_exr_set_hook_for_testing(void (*hook)(void *), void *ctx);
+
 /* Test seam: report the WIC HEIF decoder and/or the Media Foundation HEVC
  * decoder as missing (0 restores the real lookups). */
 void rfc_codecs_heif_set_missing_for_testing(int heif_decoder, int hevc_decoder);

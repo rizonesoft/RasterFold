@@ -476,10 +476,18 @@ rfc_status rfc_query_provider_memory_contract(rfc_format_id id,
             break;
         case RFC_FORMAT_OPENEXR:
             out->mode = RFC_MEM_RESERVATION_AND_LIMITS;
+            /* OpenEXRCore chunk buffers (unpacked + compressed scratch +
+             * offset table) allocate internally; frame and encoded output
+             * buffers allocate through the job allocator, and exr.c
+             * pre-reserves OpenEXRCore chunk/header working memory via
+             * rfc_budget_reserve before decoding or encoding. */
             out->working_set_multiplier = 5u;
             out->fixed_overhead_bytes = 4ull * 1024ull * 1024ull;
             out->limitation_reason =
-                "provider uses internal heap allocation; enforced by rfc_limits preflight and conservative reservation";
+                "bundled OpenEXRCore allocates chunk and header scratch via "
+                "malloc; enforced by rfc_limits preflight, context dimension "
+                "caps, and explicit rfc_budget_reserve in exr.c while frame "
+                "and output buffers use the job allocator";
             break;
         case RFC_FORMAT_JPEG:
             out->mode = RFC_MEM_RESERVATION_AND_LIMITS;

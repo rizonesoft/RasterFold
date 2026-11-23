@@ -1195,7 +1195,7 @@ static void test_progress_retry_and_stale_rejection(void) {
     rfc_setting_value sets[1] = {{k1, v1}};
     rfc_metadata meta = {icc_buf, sizeof(icc_buf), RFC_ORIENTATION_NORMAL, 0u,
                          {0}, exif_buf, sizeof(exif_buf),
-                         xmp_buf, sizeof(xmp_buf)};
+                         xmp_buf, sizeof(xmp_buf), 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
     rfc_layout lay = {RFC_SAMPLE_RGB8, RFC_ALPHA_NONE, 8u, 8u, 24u, 8u};
 
     rfc_job_spec spec;
@@ -2620,7 +2620,7 @@ static void gap_sat_worker(void *raw) {
     gap_sat_arg *a = (gap_sat_arg *)raw;
     rfc_layout lay = {RFC_SAMPLE_RGB8, RFC_ALPHA_NONE, 4u, 4u, 12u, 8u};
     rfc_metadata meta = {a->icc, a->icc_len, RFC_ORIENTATION_NORMAL, 0u, {0},
-                         NULL, 0u, NULL, 0u};
+                         NULL, 0u, NULL, 0u, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
     rfc_setting_value s = {"metadata", "preserve"};
 
     rfc_job_spec spec;
@@ -3321,7 +3321,7 @@ static rfc_status alias_decode(void *sess,
     uint8_t xm[8] = {'<', 'x', ':', 'x', 'm', 'p', '/', '>'};
     rfc_layout lay = {RFC_SAMPLE_RGB8, RFC_ALPHA_NONE, 4u, 4u, 12u, 8u};
     rfc_metadata fm = {ic, 4u, RFC_ORIENTATION_ROTATE_90, 0u, {0},
-                       ex, 10u, xm, 8u};
+                       ex, 10u, xm, 8u, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
     rfc_status st = rfc_exec_alloc_frame(exec, &arr[0], &lay, &fm);
     if (st != RFC_OK) {
         al->free(al->ctx, arr);

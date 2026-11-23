@@ -913,7 +913,7 @@ static rfc_status webp_encode(void *session,
     }
 
     rfc_metadata check_m = {eff_icc, eff_icc_len, eff_ori, 0u, eff_color,
-                            eff_exif, eff_exif_len, eff_xmp, eff_xmp_len};
+                            eff_exif, eff_exif_len, eff_xmp, eff_xmp_len, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
     st = rfc_limits_check_metadata(limits, &check_m);
     if (st != RFC_OK) {
         return st;
@@ -952,7 +952,7 @@ static rfc_status webp_encode(void *session,
         rfc_metadata mux_check_m = {
             eff_icc, eff_icc_len, eff_ori, 0u, eff_color,
             mux_exif, mux_exif_len, eff_xmp, eff_xmp_len
-        };
+        , 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
         st = rfc_limits_check_metadata(limits, &mux_check_m);
         if (st != RFC_OK) {
             return st;

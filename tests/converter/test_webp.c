@@ -954,7 +954,7 @@ static void test_mux_icc_exif_xmp_and_cross_format(void) {
     /* Encode RGB8 WebP(ICCP + EXIF Ori=6 + XMP) and test WebP -> PNG/BMP/FOLD */
     rfc_metadata wsrc_m = {valid_icc, sizeof(valid_icc), RFC_ORIENTATION_ROTATE_90,
                            0u, {0}, exif_ori6_be, sizeof(exif_ori6_be),
-                           xmp_bytes, xmp_len};
+                           xmp_bytes, xmp_len, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
     rfc_frame wsrc_fr = {0}, wdec_tmp = {0};
     CHECK(test_alloc_frame(&wsrc_fr, &png_lay, &wsrc_m, &alloc) == RFC_OK);
     fill_webp_pattern(&wsrc_fr, 21u, 0);
@@ -1110,7 +1110,7 @@ static void test_refusals_limits_and_budget(void) {
     uint8_t valid_icc[132];
     fill_minimal_srgb_icc(valid_icc);
     rfc_metadata sm_m = {valid_icc, sizeof(valid_icc), RFC_ORIENTATION_NORMAL,
-                         0u, {0}, NULL, 0u, NULL, 0u};
+                         0u, {0}, NULL, 0u, NULL, 0u, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
     CHECK(adp->encode_session(es, &exec, &pair[0], 1u, &sm_m, NULL, 0u,
                               &small_enc) == RFC_OK);
 
@@ -1373,7 +1373,7 @@ static void test_refusals_limits_and_budget(void) {
     memset(big_icc, 0x5Au, big_icc_len);
     wr32be(big_icc, (uint32_t)big_icc_len);
     rfc_metadata mux_m = {big_icc, big_icc_len, RFC_ORIENTATION_NORMAL, 0u,
-                          {0}, NULL, 0u, NULL, 0u};
+                          {0}, NULL, 0u, NULL, 0u, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
     rfc_budget *mux_b = rfc_budget_create(1200u * 1024u);
     CHECK(mux_b != NULL);
     rfc_allocator mba;
@@ -1626,7 +1626,7 @@ static void test_malformed_riff_and_cancellation(void) {
     fill_minimal_srgb_icc(valid_icc);
     rfc_layout lay = {RFC_SAMPLE_RGBA8, RFC_ALPHA_STRAIGHT, 8u, 8u, 0u, 8u};
     rfc_metadata vm = {valid_icc, sizeof(valid_icc), RFC_ORIENTATION_NORMAL, 0u,
-                       {0}, NULL, 0u, NULL, 0u};
+                       {0}, NULL, 0u, NULL, 0u, 0u, {0, 0, 0, 0}, {0, 0, 0, 0}};
     rfc_frame vfr = {0};
     CHECK(test_alloc_frame(&vfr, &lay, &vm, &alloc) == RFC_OK);
     fill_webp_pattern(&vfr, 50u, 0);
