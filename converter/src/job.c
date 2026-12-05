@@ -4332,7 +4332,8 @@ void rfc_job_internal_execute(rfc_job *job, rfc_job_exec_result *out_res) {
                                   : 0;
                 st = rfc_frames_hash_sha256_ex(job->decoded_frames,
                                                job->decoded_frame_count,
-                                               cmp_win, rep.source_hash);
+                                               src_meta_eff, cmp_win,
+                                               rep.source_hash);
                 if (st == RFC_OK) {
                     st = rfc_metadata_check_source_preflight(
                         job->target_format, meta_policy, RFC_EXACT_PIXEL_EXACT,
@@ -4364,13 +4365,14 @@ void rfc_job_internal_execute(rfc_job *job, rfc_job_exec_result *out_res) {
                         &err_detail);
                     if (st == RFC_OK) {
                         st = rfc_frames_hash_sha256_ex(ver_frames, ver_count,
-                                                       cmp_win,
+                                                       &ver_meta, cmp_win,
                                                        rep.verified_hash);
                     }
                     if (st == RFC_OK) {
                         st = rfc_verify_frames_equal_ex(
                             job->decoded_frames, job->decoded_frame_count,
-                            ver_frames, ver_count, cmp_win, &rep.mismatch);
+                            src_meta_eff, ver_frames, ver_count, &ver_meta,
+                            cmp_win, &rep.mismatch);
                         if (st == RFC_ERR_VERIFY_MISMATCH) {
                             err_detail = "fresh decode sample or frame "
                                          "mismatch";

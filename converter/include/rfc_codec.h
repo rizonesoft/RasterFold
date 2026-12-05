@@ -10,7 +10,8 @@
 extern "C" {
 #endif
 
-#define RFC_CODEC_ABI_VERSION 1u
+/* v2: rfc_metadata (embedded in rfc_frame) adds has_windows/data_window/display_window. */
+#define RFC_CODEC_ABI_VERSION 2u
 
 typedef enum rfc_status {
     RFC_OK = 0,

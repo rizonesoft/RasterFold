@@ -155,11 +155,77 @@ static void exr_silent_error_cb(exr_const_context_t ctxt,
     (void)msg;
 }
 
+typedef struct exr_core_alloc_hdr {
+    rfc_budget *budget;
+    size_t reserved_bytes;
+    uint64_t pad[2];
+} exr_core_alloc_hdr;
+
+typedef struct exr_tls_state {
+    rfc_budget *budget;
+    int oom;
+} exr_tls_state;
+
+static _Thread_local exr_tls_state g_tls_exr = {NULL, 0};
+
+static exr_tls_state exr_tls_push(rfc_budget *budget) {
+    exr_tls_state prev = g_tls_exr;
+    g_tls_exr.budget = budget;
+    g_tls_exr.oom = 0;
+    return prev;
+}
+
+static void exr_tls_pop(exr_tls_state prev) {
+    g_tls_exr = prev;
+}
+
+static void *exr_core_alloc_fn(size_t bytes) {
+    size_t payload = bytes ? bytes : 1u;
+    if (payload > SIZE_MAX - sizeof(exr_core_alloc_hdr)) {
+        g_tls_exr.oom = 1;
+        return NULL;
+    }
+    size_t total = sizeof(exr_core_alloc_hdr) + payload;
+    rfc_budget *b = g_tls_exr.budget;
+    if (b && rfc_budget_reserve(b, total) != RFC_OK) {
+        g_tls_exr.oom = 1;
+        return NULL;
+    }
+    exr_core_alloc_hdr *hdr = (exr_core_alloc_hdr *)malloc(total);
+    if (!hdr) {
+        if (b) {
+            rfc_budget_release(b, total);
+        }
+        g_tls_exr.oom = 1;
+        return NULL;
+    }
+    hdr->budget = b;
+    hdr->reserved_bytes = total;
+    hdr->pad[0] = 0u;
+    hdr->pad[1] = 0u;
+    return (void *)(hdr + 1);
+}
+
+static void exr_core_free_fn(void *ptr) {
+    if (!ptr) {
+        return;
+    }
+    exr_core_alloc_hdr *hdr = ((exr_core_alloc_hdr *)ptr) - 1;
+    rfc_budget *b = hdr->budget;
+    size_t total = hdr->reserved_bytes;
+    hdr->budget = NULL;
+    hdr->reserved_bytes = 0u;
+    free(hdr);
+    if (b) {
+        rfc_budget_release(b, total);
+    }
+}
+
 static rfc_status exr_map_result(exr_result_t rc) {
     if (rc == EXR_ERR_SUCCESS) {
         return RFC_OK;
     }
-    if (rc == EXR_ERR_OUT_OF_MEMORY) {
+    if (rc == EXR_ERR_OUT_OF_MEMORY || g_tls_exr.oom) {
         return RFC_ERR_OUT_OF_MEMORY;
     }
     return RFC_ERR_INVALID_ARGUMENT;
@@ -222,6 +288,8 @@ typedef struct exr_write_stream {
     size_t len;
     size_t cap;
     const rfc_allocator *alloc;
+    rfc_budget *budget;
+    size_t budget_cap;
     const exr_session *sess;
     const rfc_exec_context *exec;
     size_t max_output_bytes;
@@ -275,8 +343,15 @@ static int64_t exr_mem_write_fn(exr_const_context_t ctxt,
                 return -1;
             }
         }
+        if (ws->budget && rfc_budget_reserve(ws->budget, next) != RFC_OK) {
+            ws->oom = 1;
+            return -1;
+        }
         uint8_t *grown = (uint8_t *)ws->alloc->alloc(ws->alloc->ctx, next);
         if (!grown) {
+            if (ws->budget) {
+                rfc_budget_release(ws->budget, next);
+            }
             ws->oom = 1;
             return -1;
         }
@@ -289,8 +364,12 @@ static int64_t exr_mem_write_fn(exr_const_context_t ctxt,
         if (ws->data) {
             ws->alloc->free(ws->alloc->ctx, ws->data);
         }
+        if (ws->budget && ws->budget_cap > 0u) {
+            rfc_budget_release(ws->budget, ws->budget_cap);
+        }
         ws->data = grown;
         ws->cap = next;
+        ws->budget_cap = ws->budget ? next : 0u;
     }
     memcpy(ws->data + (size_t)offset, buffer, (size_t)sz);
     if (end > ws->len) {
@@ -418,6 +497,8 @@ static rfc_status exr_open_and_inspect(const exr_session *sess,
 
     exr_context_initializer_t init = EXR_DEFAULT_CONTEXT_INITIALIZER;
     init.error_handler_fn = exr_silent_error_cb;
+    init.alloc_fn = exr_core_alloc_fn;
+    init.free_fn = exr_core_free_fn;
     init.user_data = rs;
     init.read_fn = exr_mem_read_fn;
     init.size_fn = exr_mem_size_fn;
@@ -541,6 +622,7 @@ static rfc_status exr_open_and_inspect(const exr_session *sess,
 
     unsigned ch_mask = 0u;
     exr_pixel_type_t first_pt = EXR_PIXEL_LAST_TYPE;
+    int non_canon_plinear = 0;
     for (int ci = 0; ci < chlist->num_channels; ci++) {
         const exr_attr_chlist_entry_t *e = &chlist->entries[ci];
         if (e->x_sampling != 1 || e->y_sampling != 1) {
@@ -548,6 +630,12 @@ static rfc_status exr_open_and_inspect(const exr_session *sess,
             rfc_exec_set_detail(
                 exec, "sub-sampled OpenEXR channels are not supported");
             return RFC_ERR_UNSUPPORTED_SAMPLE;
+        }
+        if (e->p_linear != EXR_PERCEPTUALLY_LOGARITHMIC &&
+            e->p_linear != EXR_PERCEPTUALLY_LINEAR) {
+            exr_finish(&ctxt);
+            rfc_exec_set_detail(exec, "invalid OpenEXR channel pLinear hint");
+            return RFC_ERR_INVALID_ARGUMENT;
         }
         if (e->pixel_type != EXR_PIXEL_HALF &&
             e->pixel_type != EXR_PIXEL_FLOAT) {
@@ -592,6 +680,11 @@ static rfc_status exr_open_and_inspect(const exr_session *sess,
             exr_finish(&ctxt);
             rfc_exec_set_detail(exec, "duplicate OpenEXR channel name");
             return RFC_ERR_INVALID_ARGUMENT;
+        }
+        uint8_t canon_pl = (c0 == 'A') ? (uint8_t)EXR_PERCEPTUALLY_LINEAR
+                                       : (uint8_t)EXR_PERCEPTUALLY_LOGARITHMIC;
+        if (e->p_linear != canon_pl) {
+            non_canon_plinear = 1;
         }
         ch_mask |= bit;
     }
@@ -660,7 +753,7 @@ static rfc_status exr_open_and_inspect(const exr_session *sess,
 
     const uint8_t *icc_ptr = NULL;
     size_t icc_len = 0u;
-    int has_unpreserved = 0;
+    int has_unpreserved = non_canon_plinear;
 
     for (int32_t ai = 0; ai < attr_count; ai++) {
         const exr_attribute_t *a = NULL;
@@ -744,8 +837,9 @@ static rfc_status exr_open_and_inspect(const exr_session *sess,
         exr_finish(&ctxt);
         rfc_exec_set_detail(
             exec,
-            "OpenEXR has non-default required attributes or extra attributes "
-            "not preserved under metadata=preserve");
+            "OpenEXR has non-default required attributes, non-canonical "
+            "channel pLinear hints, or extra attributes not preserved under "
+            "metadata=preserve");
         return RFC_ERR_METADATA_POLICY;
     }
 
@@ -816,6 +910,8 @@ static rfc_status exr_probe_session(void *session,
     const rfc_limits *limits = exr_limits_of(exec, &lim_def);
     const rfc_allocator *alloc = exr_alloc_of(exec);
 
+    exr_tls_state tls_prev = exr_tls_push(exec ? exec->budget : NULL);
+
     exr_read_stream rs;
     exr_context_t ctxt = NULL;
     exr_parsed_info info;
@@ -823,20 +919,33 @@ static rfc_status exr_probe_session(void *session,
                                          limits, bytes, len, 0, &rs, &ctxt,
                                          &info);
     if (st != RFC_OK) {
+        exr_tls_pop(tls_prev);
         return st;
     }
 
+    exr_budget_guard icc_guard;
+    memset(&icc_guard, 0, sizeof(icc_guard));
     uint8_t *icc_copy = NULL;
     if (info.icc_len > 0u && info.icc_ptr) {
+        st = exr_reserve_budget(exec, info.icc_len, &icc_guard);
+        if (st != RFC_OK) {
+            exr_finish(&ctxt);
+            exr_tls_pop(tls_prev);
+            return st;
+        }
         icc_copy = (uint8_t *)alloc->alloc(alloc->ctx, info.icc_len);
         if (!icc_copy) {
+            exr_release_budget(&icc_guard);
             exr_finish(&ctxt);
+            exr_tls_pop(tls_prev);
             return RFC_ERR_OUT_OF_MEMORY;
         }
         memcpy(icc_copy, info.icc_ptr, info.icc_len);
     }
 
     exr_finish(&ctxt);
+    exr_release_budget(&icc_guard);
+    exr_tls_pop(tls_prev);
 
     out_probe->frame_count = 1u;
     out_probe->first_frame = info.layout;
@@ -919,6 +1028,8 @@ static rfc_status exr_decode_session(void *session,
     const rfc_limits *limits = exr_limits_of(exec, &lim_def);
     const rfc_allocator *alloc = exr_alloc_of(exec);
 
+    exr_tls_state tls_prev = exr_tls_push(exec ? exec->budget : NULL);
+
     exr_read_stream rs;
     exr_context_t ctxt = NULL;
     exr_parsed_info info;
@@ -926,6 +1037,7 @@ static rfc_status exr_decode_session(void *session,
                               len, meta_policy == RFC_META_POLICY_PRESERVE, &rs,
                               &ctxt, &info);
     if (st != RFC_OK) {
+        exr_tls_pop(tls_prev);
         return st;
     }
 
@@ -934,13 +1046,16 @@ static rfc_status exr_decode_session(void *session,
     exr_result_t rc = exr_validate_chunk_table(ctxt, 0);
     if (rs.cancelled || exr_is_cancelled(session, exec)) {
         exr_finish(&ctxt);
+        exr_tls_pop(tls_prev);
         return RFC_ERR_CANCELLED;
     }
     if (rc != EXR_ERR_SUCCESS) {
         exr_finish(&ctxt);
         rfc_exec_set_detail(exec,
                             "incomplete or corrupt OpenEXR chunk offset table");
-        return exr_map_result(rc);
+        st = exr_map_result(rc);
+        exr_tls_pop(tls_prev);
+        return st;
     }
 
     int32_t chunk_count = 0;
@@ -951,19 +1066,125 @@ static rfc_status exr_decode_session(void *session,
             EXR_ERR_SUCCESS ||
         max_chunk_unpacked == 0u) {
         exr_finish(&ctxt);
+        exr_tls_pop(tls_prev);
         rfc_exec_set_detail(exec, "invalid OpenEXR chunk sizing");
         return RFC_ERR_INVALID_ARGUMENT;
     }
 
+    /* Tier-1 structural chunk-header pre-validation: verify every scanline or
+     * tile chunk header (coordinates, extents, file bounds) BEFORE allocating
+     * any pixel frame buffer. */
+    if (info.storage == EXR_STORAGE_SCANLINE) {
+        int32_t lines_per_chunk = 0;
+        if (exr_get_scanlines_per_chunk(ctxt, 0, &lines_per_chunk) !=
+                EXR_ERR_SUCCESS ||
+            lines_per_chunk <= 0) {
+            exr_finish(&ctxt);
+            exr_tls_pop(tls_prev);
+            rfc_exec_set_detail(exec, "invalid OpenEXR scanlines per chunk");
+            return RFC_ERR_INVALID_ARGUMENT;
+        }
+        for (int64_t y = info.data_window.y_min;
+             y <= info.data_window.y_max; y += (int64_t)lines_per_chunk) {
+            if (exr_is_cancelled(session, exec)) {
+                exr_finish(&ctxt);
+                exr_tls_pop(tls_prev);
+                return RFC_ERR_CANCELLED;
+            }
+            exr_chunk_info_t cinfo;
+            memset(&cinfo, 0, sizeof(cinfo));
+            rc = exr_read_scanline_chunk_info(ctxt, 0, (int)y, &cinfo);
+            if (rs.cancelled || exr_is_cancelled(session, exec)) {
+                exr_finish(&ctxt);
+                exr_tls_pop(tls_prev);
+                return RFC_ERR_CANCELLED;
+            }
+            if (rc != EXR_ERR_SUCCESS) {
+                st = exr_map_result(rc);
+                exr_finish(&ctxt);
+                exr_tls_pop(tls_prev);
+                rfc_exec_set_detail(exec,
+                                    "corrupt OpenEXR scanline chunk header");
+                return st;
+            }
+            if (cinfo.start_y < info.data_window.y_min ||
+                cinfo.height <= 0 ||
+                (int64_t)cinfo.start_y + (int64_t)cinfo.height - 1 >
+                    (int64_t)info.data_window.y_max ||
+                cinfo.width != (int32_t)info.layout.width ||
+                cinfo.data_offset > (uint64_t)len ||
+                cinfo.packed_size > (uint64_t)len - cinfo.data_offset) {
+                exr_finish(&ctxt);
+                exr_tls_pop(tls_prev);
+                rfc_exec_set_detail(exec,
+                                    "OpenEXR scanline chunk header out of bounds");
+                return RFC_ERR_INVALID_ARGUMENT;
+            }
+        }
+    } else {
+        int32_t tx_cnt = 0, ty_cnt = 0;
+        int32_t tile_w = 0, tile_h = 0;
+        if (exr_get_tile_counts(ctxt, 0, 0, 0, &tx_cnt, &ty_cnt) !=
+                EXR_ERR_SUCCESS ||
+            exr_get_tile_sizes(ctxt, 0, 0, 0, &tile_w, &tile_h) !=
+                EXR_ERR_SUCCESS ||
+            tx_cnt <= 0 || ty_cnt <= 0 || tile_w <= 0 || tile_h <= 0) {
+            exr_finish(&ctxt);
+            exr_tls_pop(tls_prev);
+            rfc_exec_set_detail(exec, "invalid OpenEXR tile geometry");
+            return RFC_ERR_INVALID_ARGUMENT;
+        }
+        for (int32_t ty = 0; ty < ty_cnt; ty++) {
+            for (int32_t tx = 0; tx < tx_cnt; tx++) {
+                if (exr_is_cancelled(session, exec)) {
+                    exr_finish(&ctxt);
+                    exr_tls_pop(tls_prev);
+                    return RFC_ERR_CANCELLED;
+                }
+                exr_chunk_info_t cinfo;
+                memset(&cinfo, 0, sizeof(cinfo));
+                rc = exr_read_tile_chunk_info(ctxt, 0, tx, ty, 0, 0, &cinfo);
+                if (rs.cancelled || exr_is_cancelled(session, exec)) {
+                    exr_finish(&ctxt);
+                    exr_tls_pop(tls_prev);
+                    return RFC_ERR_CANCELLED;
+                }
+                if (rc != EXR_ERR_SUCCESS) {
+                    st = exr_map_result(rc);
+                    exr_finish(&ctxt);
+                    exr_tls_pop(tls_prev);
+                    rfc_exec_set_detail(exec,
+                                        "corrupt OpenEXR tile chunk header");
+                    return st;
+                }
+                int64_t px = (int64_t)tx * (int64_t)tile_w;
+                int64_t py = (int64_t)ty * (int64_t)tile_h;
+                if (px < 0 || py < 0 || cinfo.width <= 0 || cinfo.height <= 0 ||
+                    px + (int64_t)cinfo.width > (int64_t)info.layout.width ||
+                    py + (int64_t)cinfo.height > (int64_t)info.layout.height ||
+                    cinfo.data_offset > (uint64_t)len ||
+                    cinfo.packed_size > (uint64_t)len - cinfo.data_offset) {
+                    exr_finish(&ctxt);
+                    exr_tls_pop(tls_prev);
+                    rfc_exec_set_detail(exec,
+                                        "OpenEXR tile chunk header out of bounds");
+                    return RFC_ERR_INVALID_ARGUMENT;
+                }
+            }
+        }
+    }
+
+    /* OpenEXRCore's own header, variable-sized attributes (including ICC),
+     * offset table, and decode pipeline buffers are already live-budgeted via
+     * exr_core_alloc_fn; reserve additional scratch for sub-compressor states
+     * (libdeflate/zstd/openjph) that allocate outside OpenEXRCore's hook. */
     uint64_t scratch64 = 0u;
-    uint64_t table64 = 0u;
-    if (!exr_mul_u64(max_chunk_unpacked, 3ull, &scratch64) ||
-        !exr_mul_u64((uint64_t)chunk_count, 8ull, &table64) ||
-        !exr_add_u64(scratch64, table64, &scratch64) ||
+    if (!exr_mul_u64(max_chunk_unpacked, 2ull, &scratch64) ||
         !exr_add_u64(scratch64, (uint64_t)RFC_EXR_HEADER_BUDGET_BASE,
                      &scratch64) ||
         scratch64 > (uint64_t)SIZE_MAX) {
         exr_finish(&ctxt);
+        exr_tls_pop(tls_prev);
         return RFC_ERR_OVERFLOW;
     }
 
@@ -971,6 +1192,7 @@ static rfc_status exr_decode_session(void *session,
     st = exr_reserve_budget(exec, (size_t)scratch64, &bguard);
     if (st != RFC_OK) {
         exr_finish(&ctxt);
+        exr_tls_pop(tls_prev);
         rfc_exec_set_detail(
             exec, "OpenEXR decode scratch exceeds job memory budget");
         return st;
@@ -979,6 +1201,7 @@ static rfc_status exr_decode_session(void *session,
     if (exr_is_cancelled(session, exec)) {
         exr_release_budget(&bguard);
         exr_finish(&ctxt);
+        exr_tls_pop(tls_prev);
         return RFC_ERR_CANCELLED;
     }
 
@@ -997,6 +1220,7 @@ static rfc_status exr_decode_session(void *session,
     if (!frames) {
         exr_release_budget(&bguard);
         exr_finish(&ctxt);
+        exr_tls_pop(tls_prev);
         return RFC_ERR_OUT_OF_MEMORY;
     }
     memset(frames, 0, sizeof(*frames));
@@ -1008,6 +1232,7 @@ static rfc_status exr_decode_session(void *session,
         alloc->free(alloc->ctx, frames);
         exr_release_budget(&bguard);
         exr_finish(&ctxt);
+        exr_tls_pop(tls_prev);
         return st;
     }
 
@@ -1199,6 +1424,7 @@ static rfc_status exr_decode_session(void *session,
     }
     exr_finish(&ctxt);
     exr_release_budget(&bguard);
+    exr_tls_pop(tls_prev);
 
     if (st != RFC_OK) {
         rfc_frame_free(&frames[0]);
@@ -1480,25 +1706,26 @@ static rfc_status exr_encode_session(void *session,
         return RFC_ERR_LIMIT_EXCEEDED;
     }
 
-    /* Compute encode scratch budget covering ZIP 16-scanline buffers
-     * (packed + compressed + libdeflate/predictor scratch) + header. */
+    /* Compute encode scratch budget covering sub-compressor (libdeflate) +
+     * optional aligned row-staging buffer (OpenEXRCore's own context, header,
+     * ICC, offset table, and encode pipeline buffers are live-budgeted via
+     * exr_core_alloc_fn, and output buffer growth via exr_mem_write_fn). */
     uint64_t scan_bytes = 0u;
     uint64_t chunk_lines = (fr->layout.height < 16u) ? fr->layout.height : 16u;
     uint64_t chunk_unpacked = 0u;
     uint64_t enc_scratch = 0u;
-    uint64_t num_chunks = ((uint64_t)fr->layout.height + 15ull) / 16ull;
-    uint64_t tbl_bytes = 0u;
+    int need_stage =
+        ((((uintptr_t)fr->data) % (uintptr_t)ch_bytes) != 0u) ||
+        ((fr->layout.stride_bytes % (size_t)ch_bytes) != 0u);
     if (!exr_mul_u64((uint64_t)fr->layout.width,
                      (uint64_t)num_ch * (uint64_t)ch_bytes, &scan_bytes) ||
         !exr_mul_u64(scan_bytes, chunk_lines, &chunk_unpacked) ||
-        !exr_mul_u64(chunk_unpacked, 3ull, &enc_scratch) ||
-        !exr_mul_u64(num_chunks, 8ull, &tbl_bytes) ||
-        !exr_add_u64(enc_scratch, tbl_bytes, &enc_scratch) ||
+        !exr_mul_u64(chunk_unpacked, need_stage ? 3ull : 2ull, &enc_scratch) ||
         !exr_add_u64(enc_scratch, (uint64_t)RFC_EXR_HEADER_BUDGET_BASE,
                      &enc_scratch) ||
-        (write_icc &&
-         !exr_add_u64(enc_scratch, (uint64_t)eff_icc_len, &enc_scratch)) ||
-        enc_scratch > (uint64_t)SIZE_MAX) {
+        enc_scratch > (uint64_t)SIZE_MAX ||
+        scan_bytes > (uint64_t)INT32_MAX ||
+        chunk_unpacked > (uint64_t)SIZE_MAX) {
         return RFC_ERR_OVERFLOW;
     }
 
@@ -1510,10 +1737,22 @@ static rfc_status exr_encode_session(void *session,
         return st;
     }
 
+    uint8_t *stage_buf = NULL;
+    if (need_stage) {
+        stage_buf = (uint8_t *)malloc((size_t)chunk_unpacked);
+        if (!stage_buf) {
+            exr_release_budget(&bguard);
+            return RFC_ERR_OUT_OF_MEMORY;
+        }
+    }
+
+    exr_tls_state tls_prev = exr_tls_push(exec ? exec->budget : NULL);
+
     const rfc_allocator *alloc = exr_alloc_of(exec);
     exr_write_stream ws;
     memset(&ws, 0, sizeof(ws));
     ws.alloc = alloc;
+    ws.budget = exec ? exec->budget : NULL;
     ws.sess = (const exr_session *)session;
     ws.exec = exec;
     ws.max_output_bytes = (limits->max_compressed_bytes < (uint64_t)SIZE_MAX)
@@ -1522,6 +1761,8 @@ static rfc_status exr_encode_session(void *session,
 
     exr_context_initializer_t init = EXR_DEFAULT_CONTEXT_INITIALIZER;
     init.error_handler_fn = exr_silent_error_cb;
+    init.alloc_fn = exr_core_alloc_fn;
+    init.free_fn = exr_core_free_fn;
     init.user_data = &ws;
     init.write_fn = exr_mem_write_fn;
 
@@ -1529,8 +1770,11 @@ static rfc_status exr_encode_session(void *session,
     exr_result_t rc = exr_start_write(&ctxt, "memory.exr",
                                       EXR_WRITE_FILE_DIRECTLY, &init);
     if (rc != EXR_ERR_SUCCESS || !ctxt) {
+        st = exr_map_result(rc);
+        exr_tls_pop(tls_prev);
+        free(stage_buf);
         exr_release_budget(&bguard);
-        return exr_map_result(rc);
+        return st;
     }
 
     int part_idx = 0;
@@ -1626,6 +1870,21 @@ static rfc_status exr_encode_session(void *session,
         uint64_t row_idx = (uint64_t)(y - (int64_t)dw.min.y);
         const uint8_t *src_base =
             fr->data + row_idx * fr->layout.stride_bytes;
+        int32_t chunk_line_stride = line_stride;
+        if (need_stage) {
+            if (cinfo.height <= 0 || (uint64_t)cinfo.height > chunk_lines) {
+                st = RFC_ERR_INVALID_ARGUMENT;
+                break;
+            }
+            for (int32_t dy = 0; dy < cinfo.height; dy++) {
+                memcpy(stage_buf + (size_t)dy * (size_t)scan_bytes,
+                       fr->data + (row_idx + (uint64_t)dy) *
+                                      fr->layout.stride_bytes,
+                       (size_t)scan_bytes);
+            }
+            src_base = stage_buf;
+            chunk_line_stride = (int32_t)scan_bytes;
+        }
         for (int16_t ci = 0; ci < enc.channel_count; ci++) {
             int slot = exr_channel_slot(enc.channels[ci].channel_name);
             if (slot < 0 || (uint32_t)slot >= num_ch) {
@@ -1635,7 +1894,7 @@ static rfc_status exr_encode_session(void *session,
             enc.channels[ci].encode_from_ptr =
                 src_base + (size_t)slot * (size_t)ch_bytes;
             enc.channels[ci].user_pixel_stride = pixel_stride;
-            enc.channels[ci].user_line_stride = line_stride;
+            enc.channels[ci].user_line_stride = chunk_line_stride;
             enc.channels[ci].user_bytes_per_element = (int16_t)ch_bytes;
             enc.channels[ci].user_data_type = (uint16_t)ptype;
         }
@@ -1670,6 +1929,11 @@ static rfc_status exr_encode_session(void *session,
         exr_encoding_destroy(ctxt, &enc);
     }
     rc = exr_finish(&ctxt);
+    if (ws.budget && ws.budget_cap > 0u) {
+        rfc_budget_release(ws.budget, ws.budget_cap);
+        ws.budget_cap = 0u;
+    }
+    free(stage_buf);
     exr_release_budget(&bguard);
 
     if (st == RFC_OK) {
@@ -1683,6 +1947,7 @@ static rfc_status exr_encode_session(void *session,
             st = exr_map_result(rc != EXR_ERR_SUCCESS ? rc : EXR_ERR_WRITE_IO);
         }
     }
+    exr_tls_pop(tls_prev);
 
     if (st != RFC_OK) {
         if (ws.data) {

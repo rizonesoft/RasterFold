@@ -655,12 +655,15 @@ void rfc_sha256_final(rfc_sha256_ctx *ctx, uint8_t out_hash[32]);
 
 rfc_status rfc_frames_hash_sha256_ex(const rfc_frame *frames,
                                      size_t frame_count,
+                                     const rfc_metadata *container_meta,
                                      int include_windows,
                                      uint8_t out_hash[32]);
 rfc_status rfc_verify_frames_equal_ex(const rfc_frame *expected,
                                       size_t expected_count,
+                                      const rfc_metadata *expected_meta,
                                       const rfc_frame *actual,
                                       size_t actual_count,
+                                      const rfc_metadata *actual_meta,
                                       int compare_windows,
                                       rfc_sample_mismatch *out_mismatch);
 

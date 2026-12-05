@@ -57,8 +57,8 @@ def validate_registry(json_path=None):
             doc = json.load(f)
     except Exception as exc:
         return fail(f"converter/codecs.json is not valid JSON: {exc}")
-    if doc.get("schema") != 1 or doc.get("abi_version") != 1:
-        return fail("converter/codecs.json: schema/abi_version must be 1")
+    if doc.get("schema") != 1 or doc.get("abi_version") != 2:
+        return fail("converter/codecs.json: schema must be 1 and abi_version must be 2")
     with open(os.path.join(ROOT, "todo", "10-converter", "TODO-02-codecs.md"),
               encoding="utf-8") as f:
         codecs_md = f.read()

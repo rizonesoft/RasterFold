@@ -1539,7 +1539,9 @@ static rfc_format_id sniff_stream_core(const seek_stream *ss,
     else if (len >= 8u && b[0] == 0x76u && b[1] == 0x2Fu && b[2] == 0x31u &&
              b[3] == 0x01u) {
         detected = RFC_FORMAT_OPENEXR;
-        sniff_exr_geometry_stream(ss, b, len, geo);
+        if (geo_out) {
+            sniff_exr_geometry_stream(ss, b, len, geo);
+        }
     }
     /* 13. Non-TIFF Camera RAW magics (RAF, MRW, X3F, CRW) */
     else if ((len >= 15u && memcmp(b, "FUJIFILMCCD-RAW", 15) == 0) ||

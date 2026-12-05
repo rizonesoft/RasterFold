@@ -44,29 +44,60 @@ def _win_path(p: Path) -> str:
 
 def _run_batch_target(exe: Path, is_windows: bool, manifest: Path, results: Path) -> None:
     if is_windows and os.name != "nt":
+        out_log = manifest.parent / "win_batch.stdout"
+        err_log = manifest.parent / "win_batch.stderr"
         payload_b64 = base64.b64encode(
             json.dumps({
                 "exe": _win_path(exe),
                 "manifest": _win_path(manifest),
                 "results": _win_path(results),
+                "out": _win_path(out_log),
+                "err": _win_path(err_log),
+                "timeout_ms": 110000,
             }).encode("utf-8")
         ).decode("ascii")
         # Pass paths as Base64-encoded UTF-8 JSON (no string interpolation)
-        # under C:\Windows\System32-only PATH so no toolchain DLLs leak in.
+        # under C:\Windows\System32-only PATH so no toolchain DLLs leak in,
+        # with a Windows-side WaitForExit + taskkill /F /T bound so a hung
+        # native child cannot outlive the test if killed from WSL.
         ps = (
             "$ErrorActionPreference = 'Stop';"
             "$env:PATH = 'C:\\Windows\\System32';"
             f"$p = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{payload_b64}')) | ConvertFrom-Json;"
-            "& $p.exe 'batch' $p.manifest $p.results;"
-            "exit $LASTEXITCODE"
+            "$proc = Start-Process -FilePath $p.exe -ArgumentList @('batch', $p.manifest, $p.results) "
+            "-NoNewWindow -PassThru -RedirectStandardOutput $p.out -RedirectStandardError $p.err;"
+            "$timedOut = $false;"
+            "try {"
+            "  if (-not $proc.WaitForExit([int]$p.timeout_ms)) {"
+            "    $timedOut = $true;"
+            "    & 'C:\\Windows\\System32\\taskkill.exe' /F /T /PID $proc.Id | Out-Null;"
+            "    $proc.WaitForExit(5000) | Out-Null;"
+            "  }"
+            "} finally {"
+            "  if (-not $proc.HasExited) {"
+            "    & 'C:\\Windows\\System32\\taskkill.exe' /F /T /PID $proc.Id | Out-Null;"
+            "    $proc.WaitForExit(5000) | Out-Null;"
+            "  }"
+            "}"
+            "if ($timedOut) { [Console]::Error.WriteLine('windows batch timed out'); exit 124 }"
+            "exit $proc.ExitCode"
         )
         enc = base64.b64encode(ps.encode("utf-16-le")).decode("ascii")
         r = ref.run_process_tree(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", enc],
             cwd=str(ROOT),
-            timeout=120.0,
+            timeout=125.0,
             capture_output=True,
         )
+        if r.returncode != 0:
+            w_out = out_log.read_text(encoding="utf-8", errors="replace") if out_log.exists() else ""
+            w_err = err_log.read_text(encoding="utf-8", errors="replace") if err_log.exists() else ""
+            raise AssertionError(
+                f"batch failed (rc={r.returncode}) on {exe}:\n"
+                f"ps_stdout={r.stdout}\nps_stderr={r.stderr}\n"
+                f"exe_stdout={w_out}\nexe_stderr={w_err}"
+            )
+        return
     else:
         r = ref.run_process_tree(
             [str(exe), "batch", str(manifest), str(results)],
@@ -127,6 +158,7 @@ class TestOpenEXR(unittest.TestCase):
         dec = ref.decode_openexr_ex(exr_zip)
         self.assertEqual(dec["compression"], 3)
         self.assertEqual(dec["channels"], ("A", "B", "G", "R"))
+        self.assertEqual(dec["p_linear"], {"A": 1, "B": 0, "G": 0, "R": 0})
         self.assertEqual(dec["data_window"], (-5, -2, -5 + w - 1, -2 + h - 1))
         self.assertEqual(dec["display_window"], (0, 0, w - 1, h - 1))
         self.assertEqual(dec["icc_type"], "iccProfile")
@@ -134,6 +166,16 @@ class TestOpenEXR(unittest.TestCase):
         self.assertEqual(dec["canonical_pixels"], raw)
         self.assertEqual(dec["compressed_chunks"], 3)
         self.assertEqual(dec["raw_chunks"], 0)
+
+        # Missing required attributes (pixelAspectRatio, screenWindowCenter,
+        # screenWindowWidth) MUST be rejected by the independent oracle.
+        for missing_attr in (b"pixelAspectRatio\x00", b"screenWindowCenter\x00", b"screenWindowWidth\x00"):
+            idx = exr_zip.find(missing_attr)
+            self.assertGreater(idx, 8)
+            mut = bytearray(exr_zip)
+            mut[idx] = ord("X")  # rename required attribute so it is absent
+            with self.assertRaises(ValueError):
+                ref.decode_openexr_ex(bytes(mut))
 
         # Incompressible chunk -> raw stored ZIP chunk (packed == unpacked)
         rng = random.Random(20261123)

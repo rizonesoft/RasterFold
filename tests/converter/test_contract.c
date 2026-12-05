@@ -185,6 +185,8 @@ int main(int argc, char **argv) {
     CHECK(rfc_registry_register(&fake) == RFC_ERR_DUPLICATE);
     rfc_adapter bad_abi = fake; bad_abi.abi_version = 999; bad_abi.format = RFC_FORMAT_BMP;
     CHECK(rfc_registry_register(&bad_abi) == RFC_ERR_ABI_VERSION);
+    rfc_adapter old_abi = fake; old_abi.abi_version = 1u; old_abi.format = RFC_FORMAT_BMP;
+    CHECK(rfc_registry_register(&old_abi) == RFC_ERR_ABI_VERSION);
     CHECK(rfc_registry_unregister(RFC_FORMAT_QOI) == RFC_OK);
     CHECK(rfc_registry_adapter(RFC_FORMAT_QOI) == NULL);
 

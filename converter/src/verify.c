@@ -383,6 +383,7 @@ static int validate_window_box(const rfc_window_box *b) {
 }
 
 static rfc_status effective_frame_windows(const rfc_frame *f,
+                                          const rfc_metadata *container_meta,
                                           rfc_window_box *out_dw,
                                           rfc_window_box *out_disp,
                                           int *out_non_canonical) {
@@ -391,14 +392,20 @@ static rfc_status effective_frame_windows(const rfc_frame *f,
     canon.y_min = 0;
     canon.x_max = (int32_t)(f->layout.width - 1u);
     canon.y_max = (int32_t)(f->layout.height - 1u);
-    if (!f->metadata.has_windows) {
+    const rfc_metadata *win_src = NULL;
+    if (f->metadata.has_windows) {
+        win_src = &f->metadata;
+    } else if (container_meta && container_meta->has_windows) {
+        win_src = container_meta;
+    }
+    if (!win_src) {
         *out_dw = canon;
         *out_disp = canon;
         *out_non_canonical = 0;
         return RFC_OK;
     }
-    const rfc_window_box *dw = &f->metadata.data_window;
-    const rfc_window_box *disp = &f->metadata.display_window;
+    const rfc_window_box *dw = &win_src->data_window;
+    const rfc_window_box *disp = &win_src->display_window;
     if (!validate_window_box(dw) || !validate_window_box(disp)) {
         return RFC_ERR_INVALID_ARGUMENT;
     }
@@ -421,6 +428,7 @@ static rfc_status effective_frame_windows(const rfc_frame *f,
 
 rfc_status rfc_frames_hash_sha256_ex(const rfc_frame *frames,
                                      size_t frame_count,
+                                     const rfc_metadata *container_meta,
                                      int include_windows,
                                      uint8_t out_hash[32]) {
     if (!out_hash || (frame_count > 0u && !frames)) {
@@ -444,7 +452,8 @@ rfc_status rfc_frames_hash_sha256_ex(const rfc_frame *frames,
         }
         rfc_window_box dw, disp;
         int non_canon = 0;
-        st = effective_frame_windows(&frames[i], &dw, &disp, &non_canon);
+        st = effective_frame_windows(&frames[i], container_meta, &dw, &disp,
+                                     &non_canon);
         if (st != RFC_OK) {
             return st;
         }
@@ -502,13 +511,15 @@ rfc_status rfc_frames_hash_sha256_ex(const rfc_frame *frames,
 rfc_status rfc_frames_hash_sha256(const rfc_frame *frames,
                                   size_t frame_count,
                                   uint8_t out_hash[32]) {
-    return rfc_frames_hash_sha256_ex(frames, frame_count, 1, out_hash);
+    return rfc_frames_hash_sha256_ex(frames, frame_count, NULL, 1, out_hash);
 }
 
 rfc_status rfc_verify_frames_equal_ex(const rfc_frame *expected,
                                       size_t expected_count,
+                                      const rfc_metadata *expected_meta,
                                       const rfc_frame *actual,
                                       size_t actual_count,
+                                      const rfc_metadata *actual_meta,
                                       int compare_windows,
                                       rfc_sample_mismatch *out_mismatch) {
     if (out_mismatch) {
@@ -540,11 +551,13 @@ rfc_status rfc_verify_frames_equal_ex(const rfc_frame *expected,
         }
         rfc_window_box edw, edisp, adw, adisp;
         int e_nc = 0, a_nc = 0;
-        st = effective_frame_windows(&expected[i], &edw, &edisp, &e_nc);
+        st = effective_frame_windows(&expected[i], expected_meta, &edw, &edisp,
+                                     &e_nc);
         if (st != RFC_OK) {
             return st;
         }
-        st = effective_frame_windows(&actual[i], &adw, &adisp, &a_nc);
+        st = effective_frame_windows(&actual[i], actual_meta, &adw, &adisp,
+                                     &a_nc);
         if (st != RFC_OK) {
             return st;
         }
@@ -713,8 +726,8 @@ rfc_status rfc_verify_frames_equal(const rfc_frame *expected,
                                    const rfc_frame *actual,
                                    size_t actual_count,
                                    rfc_sample_mismatch *out_mismatch) {
-    return rfc_verify_frames_equal_ex(expected, expected_count, actual,
-                                      actual_count, 1, out_mismatch);
+    return rfc_verify_frames_equal_ex(expected, expected_count, NULL, actual,
+                                      actual_count, NULL, 1, out_mismatch);
 }
 
 rfc_status rfc_verify_bytes_exact(const uint8_t *expected_bytes,
@@ -1021,7 +1034,8 @@ rfc_status rfc_verify_encoded_fresh(rfc_format_id target_format,
                       ? 1
                       : 0;
     rfc_status st = rfc_frames_hash_sha256_ex(expected_frames, expected_count,
-                                              cmp_win, out_report->source_hash);
+                                              expected_meta, cmp_win,
+                                              out_report->source_hash);
     if (st != RFC_OK) {
         out_report->status = st;
         return st;
@@ -1046,9 +1060,56 @@ rfc_status rfc_verify_encoded_fresh(rfc_format_id target_format,
         return st;
     }
 
+    if (decode_setting_count > 0u) {
+        if (!decode_settings) {
+            out_report->status = RFC_ERR_INVALID_ARGUMENT;
+            return RFC_ERR_INVALID_ARGUMENT;
+        }
+        st = rfc_registry_validate_settings(target_format, decode_settings,
+                                            decode_setting_count, NULL);
+        if (st != RFC_OK) {
+            out_report->status = st;
+            return st;
+        }
+    }
+
+    /* Verification must inspect metadata actually present in the encoded output;
+     * never forward caller-supplied metadata=strip to the verification decode. */
+    rfc_setting_value filtered_stack[16];
+    rfc_setting_value *filtered_heap = NULL;
+    const rfc_setting_value *ver_dec_settings = NULL;
+    size_t ver_dec_count = 0u;
+    if (decode_setting_count > 0u) {
+        rfc_setting_value *dst = filtered_stack;
+        if (decode_setting_count > 16u) {
+            if (decode_setting_count > SIZE_MAX / sizeof(*filtered_heap)) {
+                out_report->status = RFC_ERR_OVERFLOW;
+                return RFC_ERR_OVERFLOW;
+            }
+            filtered_heap = (rfc_setting_value *)eff_alloc.alloc(
+                eff_alloc.ctx, decode_setting_count * sizeof(*filtered_heap));
+            if (!filtered_heap) {
+                out_report->status = RFC_ERR_OUT_OF_MEMORY;
+                return RFC_ERR_OUT_OF_MEMORY;
+            }
+            dst = filtered_heap;
+        }
+        for (size_t si = 0u; si < decode_setting_count; si++) {
+            if (decode_settings[si].id &&
+                strcmp(decode_settings[si].id, "metadata") == 0) {
+                continue;
+            }
+            dst[ver_dec_count++] = decode_settings[si];
+        }
+        ver_dec_settings = (ver_dec_count > 0u) ? dst : NULL;
+    }
+
     const rfc_session_adapter *sadp =
         rfc_registry_acquire_session(target_format);
     if (!sadp) {
+        if (filtered_heap) {
+            eff_alloc.free(eff_alloc.ctx, filtered_heap);
+        }
         out_report->status = RFC_ERR_NO_ADAPTER;
         return RFC_ERR_NO_ADAPTER;
     }
@@ -1060,19 +1121,24 @@ rfc_status rfc_verify_encoded_fresh(rfc_format_id target_format,
 
     st = rfc_job_internal_run_standalone_decode(
         target_format, sadp, &eff_limits, &eff_alloc, encoded->data,
-        encoded->len, decode_settings, decode_setting_count, &decoded_frames,
+        encoded->len, ver_dec_settings, ver_dec_count, &decoded_frames,
         &decoded_count, &decoded_meta);
+    if (filtered_heap) {
+        eff_alloc.free(eff_alloc.ctx, filtered_heap);
+    }
 
     if (st == RFC_OK && (!decoded_frames || decoded_count == 0u)) {
         st = RFC_ERR_INVALID_ARGUMENT;
     }
     if (st == RFC_OK) {
-        st = rfc_frames_hash_sha256_ex(decoded_frames, decoded_count, cmp_win,
+        st = rfc_frames_hash_sha256_ex(decoded_frames, decoded_count,
+                                       &decoded_meta, cmp_win,
                                        out_report->verified_hash);
     }
     if (st == RFC_OK) {
         st = rfc_verify_frames_equal_ex(expected_frames, expected_count,
-                                        decoded_frames, decoded_count, cmp_win,
+                                        expected_meta, decoded_frames,
+                                        decoded_count, &decoded_meta, cmp_win,
                                         &out_report->mismatch);
     }
     if (st == RFC_OK) {

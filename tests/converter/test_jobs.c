@@ -2437,7 +2437,8 @@ static void test_round1_regressions(void) {
         CHECK(sn.status == RFC_ERR_LIMIT_EXCEEDED);
         CHECK(sn.failing_stage == RFC_STAGE_IMPORT);
         CHECK(sn.budget.peak_allocated_bytes > 0u &&
-              sn.budget.peak_allocated_bytes < 512u);
+              sn.budget.peak_allocated_bytes <
+                  2u * sizeof(rfc_frame) + 48u + 128u);
         CHECK(g_r1_probe.encode_calls == 0u);
         rfc_job_release(j1);
 

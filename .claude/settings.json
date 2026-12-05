@@ -1,5 +1,11 @@
 {
   "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [ { "type": "command", "command": "command -v helio >/dev/null 2>&1 && timeout 3 helio hook claude || true", "timeout": 5 } ] }
+    ],
+    "SessionStart": [
+      { "hooks": [ { "type": "command", "command": "command -v helio >/dev/null 2>&1 && timeout 3 helio hook claude || true", "timeout": 5 } ] }
+    ],
     "Stop": [
       {
         "hooks": [

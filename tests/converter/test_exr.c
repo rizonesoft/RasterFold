@@ -1,6 +1,10 @@
 /* Comprehensive C11 test harness and batch CLI driver for D10 T02 s10
  * (OpenEXR adapter via OpenEXRCore 3.5.4). */
 
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "rfc_codecs.h"
 #include "rfc_io.h"
 #include "rfc_job.h"
@@ -24,7 +28,9 @@
 #include <io.h>
 #include <tlhelp32.h>
 #else
+#include <pthread.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -129,6 +135,41 @@ static int current_process_thread_count(void) {
     }
     fclose(f);
     return count;
+#endif
+}
+
+static uint64_t monotonic_ms(void) {
+#ifdef _WIN32
+    return (uint64_t)GetTickCount64();
+#else
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        return 0u;
+    }
+    return (uint64_t)ts.tv_sec * 1000ull + (uint64_t)(ts.tv_nsec / 1000000L);
+#endif
+}
+
+static void sleep_ms(uint32_t ms) {
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
+    struct timespec ts;
+    ts.tv_sec = (time_t)(ms / 1000u);
+    ts.tv_nsec = (long)((ms % 1000u) * 1000000u);
+    (void)nanosleep(&ts, NULL);
+#endif
+}
+
+static uint64_t current_thread_id_u64(void) {
+#ifdef _WIN32
+    return (uint64_t)GetCurrentThreadId();
+#else
+    uint64_t tid = 0u;
+    pthread_t self = pthread_self();
+    size_t n = sizeof(self) < sizeof(tid) ? sizeof(self) : sizeof(tid);
+    memcpy(&tid, &self, n);
+    return tid;
 #endif
 }
 
@@ -300,6 +341,7 @@ typedef struct exr_build_opts {
     int mixed_type_g_float;
     int subsample_r_x2;
     int luma_chroma;
+    int non_canon_plinear;
 } exr_build_opts;
 
 static void init_default_build_opts(exr_build_opts *o,
@@ -381,9 +423,14 @@ static int build_exr_fixture(const exr_build_opts *o,
             goto fail;
         }
     } else {
+        exr_perceptual_treatment_t a_pl = o->non_canon_plinear
+                                              ? EXR_PERCEPTUALLY_LOGARITHMIC
+                                              : EXR_PERCEPTUALLY_LINEAR;
+        exr_perceptual_treatment_t r_pl = o->non_canon_plinear
+                                              ? EXR_PERCEPTUALLY_LINEAR
+                                              : EXR_PERCEPTUALLY_LOGARITHMIC;
         if (o->channels == 4) {
-            if (exr_add_channel(ctxt, part, "A", o->ptype,
-                                EXR_PERCEPTUALLY_LINEAR, 1, 1) !=
+            if (exr_add_channel(ctxt, part, "A", o->ptype, a_pl, 1, 1) !=
                 EXR_ERR_SUCCESS) {
                 goto fail;
             }
@@ -396,8 +443,7 @@ static int build_exr_fixture(const exr_build_opts *o,
                             EXR_PERCEPTUALLY_LOGARITHMIC, 1, 1) !=
                 EXR_ERR_SUCCESS ||
             exr_add_channel(ctxt, part, "R",
-                            o->use_uint_r ? EXR_PIXEL_UINT : o->ptype,
-                            EXR_PERCEPTUALLY_LOGARITHMIC,
+                            o->use_uint_r ? EXR_PIXEL_UINT : o->ptype, r_pl,
                             o->subsample_r_x2 ? 2 : 1, 1) != EXR_ERR_SUCCESS) {
             goto fail;
         }
@@ -753,6 +799,78 @@ static void fill_float_edge_pixels(uint32_t *dst,
 /* Suite 1: Registration and geometry sniff (including >16 KiB leading ICC) */
 /* ------------------------------------------------------------------------ */
 
+typedef struct counting_mem_reader {
+    const uint8_t *data;
+    size_t len;
+    uint64_t pos;
+    size_t read_calls;
+    size_t seek_calls;
+} counting_mem_reader;
+
+static rfc_status cmr_size(void *ctx, int *out_known, uint64_t *out_size) {
+    const counting_mem_reader *r = (const counting_mem_reader *)ctx;
+    if (out_known) {
+        *out_known = 1;
+    }
+    if (out_size) {
+        *out_size = (uint64_t)r->len;
+    }
+    return RFC_OK;
+}
+
+static rfc_status cmr_read(void *ctx,
+                           uint8_t *dst,
+                           size_t cap,
+                           size_t *out_read) {
+    counting_mem_reader *r = (counting_mem_reader *)ctx;
+    r->read_calls++;
+    if (r->pos >= (uint64_t)r->len) {
+        *out_read = 0u;
+        return RFC_OK;
+    }
+    size_t avail = r->len - (size_t)r->pos;
+    size_t take = cap < avail ? cap : avail;
+    memcpy(dst, r->data + (size_t)r->pos, take);
+    r->pos += (uint64_t)take;
+    *out_read = take;
+    return RFC_OK;
+}
+
+static rfc_status cmr_seek(void *ctx, uint64_t offset) {
+    counting_mem_reader *r = (counting_mem_reader *)ctx;
+    r->seek_calls++;
+    if (offset > (uint64_t)r->len) {
+        return RFC_ERR_IO;
+    }
+    r->pos = offset;
+    return RFC_OK;
+}
+
+static rfc_status dummy_v1_open(const rfc_exec_context *e, void **s) {
+    (void)e; (void)s; return RFC_ERR_INVALID_ARGUMENT;
+}
+static void dummy_v1_close(void *s) { (void)s; }
+static rfc_status dummy_v1_probe(void *s, const rfc_exec_context *e,
+                                 const uint8_t *b, size_t n,
+                                 rfc_image_probe *p) {
+    (void)s; (void)e; (void)b; (void)n; (void)p; return RFC_ERR_INVALID_ARGUMENT;
+}
+static rfc_status dummy_v1_enc(void *s, const rfc_exec_context *e,
+                               const rfc_frame *f, size_t c,
+                               const rfc_metadata *m,
+                               const rfc_setting_value *sv, size_t sc,
+                               rfc_encoded *o) {
+    (void)s; (void)e; (void)f; (void)c; (void)m; (void)sv; (void)sc; (void)o;
+    return RFC_ERR_INVALID_ARGUMENT;
+}
+static rfc_status dummy_v1_dec(void *s, const rfc_exec_context *e,
+                               const uint8_t *b, size_t n,
+                               const rfc_setting_value *sv, size_t sc,
+                               rfc_frame **f, size_t *c, rfc_metadata *m) {
+    (void)s; (void)e; (void)b; (void)n; (void)sv; (void)sc; (void)f; (void)c;
+    (void)m; return RFC_ERR_INVALID_ARGUMENT;
+}
+
 static void test_registration_and_geometry(void) {
     CHECK(rfc_registry_select(RFC_FORMAT_OPENEXR, RFC_MODE_READ) ==
           RFC_ERR_NO_ADAPTER);
@@ -838,6 +956,75 @@ static void test_registration_and_geometry(void) {
                                 &sr) == RFC_OK);
     CHECK(sr.content_format == RFC_FORMAT_OPENEXR && sr.disagreement == 0);
 
+    /* Format-only sniff via rfc_input_sniff_reader MUST NOT perform EXR
+     * geometry attribute seek/read callbacks once magic identifies EXR. */
+    {
+        counting_mem_reader cmr = {lead_exr, base_len + ins_len, 0u, 0u, 0u};
+        rfc_io_reader rdr;
+        memset(&rdr, 0, sizeof(rdr));
+        rdr.ctx = &cmr;
+        rdr.size_fn = cmr_size;
+        rdr.read_fn = cmr_read;
+        rdr.seek_fn = cmr_seek;
+        rfc_sniff_result sr2;
+        int sk = 0;
+        uint64_t ssz = 0u;
+        CHECK(rfc_input_sniff_reader(&rdr, "lead.exr", &sr2, &sk, &ssz) ==
+              RFC_OK);
+        CHECK(sr2.content_format == RFC_FORMAT_OPENEXR && sr2.disagreement == 0);
+        CHECK(cmr.read_calls == 1u);
+    }
+
+    /* Old ABI v1 session adapter MUST be rejected after rfc_frame layout bump. */
+    {
+        static const rfc_session_adapter k_old_v1 = {
+            1u, RFC_FORMAT_TIFF, dummy_v1_open, dummy_v1_close, dummy_v1_probe,
+            dummy_v1_enc, dummy_v1_dec, NULL, NULL
+        };
+        CHECK(rfc_registry_register_session(&k_old_v1) == RFC_ERR_ABI_VERSION);
+    }
+
+    /* Probe & decode of leading 20 KiB ICC EXR under tight 16 KiB budget MUST
+     * enforce budget BEFORE OpenEXRCore header/attribute allocation, fail with
+     * RFC_ERR_OUT_OF_MEMORY, keep peak <= 16 KiB, and release to 0. */
+    {
+        rfc_budget *tbud = rfc_budget_create(16384ull);
+        CHECK(tbud != NULL);
+        rfc_exec_context texec;
+        tracked_alloc tta;
+        rfc_allocator talloc;
+        init_exec(&texec, &tta, &talloc, tbud);
+        const rfc_session_adapter *adp_b =
+            rfc_registry_acquire_session(RFC_FORMAT_OPENEXR);
+        void *bsess = NULL;
+        CHECK(adp_b->open_session(&texec, &bsess) == RFC_OK);
+
+        rfc_image_probe bpr;
+        CHECK(adp_b->probe_session(bsess, &texec, lead_exr, base_len + ins_len,
+                                   &bpr) == RFC_ERR_OUT_OF_MEMORY);
+        rfc_budget_stats bstats;
+        rfc_budget_stats_get(tbud, &bstats);
+        CHECK(bstats.peak_allocated_bytes <= 16384ull);
+        CHECK(bstats.current_allocated_bytes == 0u);
+        CHECK(atomic_load(&tta.calls) == 0u);
+
+        rfc_frame *bdf = NULL;
+        size_t bdc = 0u;
+        rfc_metadata bdm;
+        CHECK(adp_b->decode_session(bsess, &texec, lead_exr, base_len + ins_len,
+                                    NULL, 0u, &bdf, &bdc, &bdm) ==
+              RFC_ERR_OUT_OF_MEMORY);
+        CHECK(bdf == NULL && bdc == 0u);
+        rfc_budget_stats_get(tbud, &bstats);
+        CHECK(bstats.peak_allocated_bytes <= 16384ull);
+        CHECK(bstats.current_allocated_bytes == 0u);
+        CHECK(atomic_load(&tta.calls) == 0u);
+
+        adp_b->close_session(bsess);
+        rfc_registry_release_session(RFC_FORMAT_OPENEXR);
+        rfc_budget_destroy(tbud);
+    }
+
     /* Probe & decode the leading-ICC EXR through our adapter too! */
     rfc_exec_context exec;
     tracked_alloc ta;
@@ -877,7 +1064,7 @@ static void test_registration_and_geometry(void) {
 static void check_roundtrip_format(rfc_sample_format fmt,
                                    uint32_t w,
                                    uint32_t h,
-                                   int padded_stride,
+                                   size_t pad_bytes,
                                    int non_canon_win,
                                    int with_icc) {
     const rfc_session_adapter *adp =
@@ -897,7 +1084,7 @@ static void check_roundtrip_format(rfc_sample_format fmt,
         (fmt == RFC_SAMPLE_RGBA_HALF || fmt == RFC_SAMPLE_RGBA_FLOAT) ? 4u : 3u;
     uint32_t ch_b = is_float ? 4u : 2u;
     size_t active_row = (size_t)w * ch * ch_b;
-    size_t stride = padded_stride ? (active_row + 24u) : active_row;
+    size_t stride = active_row + pad_bytes;
 
     rfc_layout lay;
     memset(&lay, 0, sizeof(lay));
@@ -992,6 +1179,20 @@ static void check_roundtrip_format(rfc_sample_format fmt,
     CHECK(rep.valid == 1 && rep.status == RFC_OK &&
           rep.meta_outcome == RFC_VERIFY_META_PRESERVED);
 
+    /* Fresh verification with metadata=strip AND caller decode_settings
+     * metadata=strip MUST still detect ICC retained inside enc! */
+    if (with_icc) {
+        rfc_setting_value strip_dec_sv[] = {{"metadata", "strip"}};
+        rfc_verify_report rep_leak;
+        CHECK(rfc_verify_encoded_fresh(
+                  RFC_FORMAT_OPENEXR, &enc, &src, 1u, &src.metadata,
+                  RFC_META_POLICY_STRIP, 0u, strip_dec_sv, 1u, &exec.limits,
+                  &alloc, &rep_leak) == RFC_ERR_VERIFY_MISMATCH);
+        CHECK(rep_leak.mismatch.kind == RFC_MISMATCH_METADATA_RETAINED &&
+              (rep_leak.metadata.retained_removable_items &
+               RFC_META_ITEM_ICC) != 0u);
+    }
+
     /* If non_canon_win, also verify EXR -> EXR under metadata=strip preserves
      * exact non-canonical windows while stripping ICC! */
     if (non_canon_win) {
@@ -1002,7 +1203,7 @@ static void check_roundtrip_format(rfc_sample_format fmt,
         rfc_verify_report rep_s;
         CHECK(rfc_verify_encoded_fresh(RFC_FORMAT_OPENEXR, &enc_s, &src, 1u,
                                        &src.metadata, RFC_META_POLICY_STRIP, 0u,
-                                       NULL, 0u, &exec.limits, &alloc,
+                                       strip_sv, 1u, &exec.limits, &alloc,
                                        &rep_s) == RFC_OK);
         CHECK(rep_s.meta_outcome == RFC_VERIFY_META_STRIPPED_EXPLICITLY);
         rfc_encoded_free(&enc_s);
@@ -1019,10 +1220,53 @@ static void check_roundtrip_format(rfc_sample_format fmt,
 }
 
 static void test_samples_windows_compressions_and_icc(void) {
-    check_roundtrip_format(RFC_SAMPLE_RGB_HALF, 13u, 19u, 0, 0, 0);
-    check_roundtrip_format(RFC_SAMPLE_RGBA_HALF, 17u, 21u, 1, 1, 1);
-    check_roundtrip_format(RFC_SAMPLE_RGB_FLOAT, 11u, 17u, 1, 0, 1);
-    check_roundtrip_format(RFC_SAMPLE_RGBA_FLOAT, 15u, 37u, 1, 1, 1);
+    check_roundtrip_format(RFC_SAMPLE_RGB_HALF, 13u, 19u, 0u, 0, 0);
+    check_roundtrip_format(RFC_SAMPLE_RGB_HALF, 9u, 7u, 1u, 0, 0);
+    check_roundtrip_format(RFC_SAMPLE_RGBA_HALF, 17u, 21u, 24u, 1, 1);
+    check_roundtrip_format(RFC_SAMPLE_RGBA_HALF, 11u, 19u, 3u, 1, 1);
+    check_roundtrip_format(RFC_SAMPLE_RGB_FLOAT, 11u, 17u, 1u, 0, 1);
+    check_roundtrip_format(RFC_SAMPLE_RGBA_FLOAT, 15u, 37u, 3u, 1, 1);
+
+    /* Container-only non-canonical windows (frame has_windows == 0, container
+     * meta has_windows == 1): encode + fresh verification MUST agree & pass! */
+    {
+        const rfc_session_adapter *adp_c =
+            rfc_registry_acquire_session(RFC_FORMAT_OPENEXR);
+        rfc_exec_context cexec;
+        tracked_alloc cta;
+        rfc_allocator calloc_a;
+        init_exec(&cexec, &cta, &calloc_a, NULL);
+        rfc_layout clay = {RFC_SAMPLE_RGBA_HALF, RFC_ALPHA_PREMULTIPLIED, 8u,
+                           6u, 8u * 8u, 16u};
+        rfc_frame cfr;
+        CHECK(rfc_frame_alloc(&cfr, &clay, NULL, &calloc_a) == RFC_OK);
+        CHECK(cfr.metadata.has_windows == 0u);
+        fill_half_edge_pixels((uint16_t *)cfr.data, 8u, 6u, 4u);
+
+        rfc_metadata cmeta;
+        memset(&cmeta, 0, sizeof(cmeta));
+        cmeta.has_windows = 1u;
+        cmeta.data_window = (rfc_window_box){-5, -2, 2, 3};
+        cmeta.display_window = (rfc_window_box){0, 0, 15, 11};
+
+        void *csess = NULL;
+        CHECK(adp_c->open_session(&cexec, &csess) == RFC_OK);
+        rfc_encoded cenc;
+        CHECK(adp_c->encode_session(csess, &cexec, &cfr, 1u, &cmeta, NULL, 0u,
+                                    &cenc) == RFC_OK);
+        rfc_verify_report crep;
+        CHECK(rfc_verify_encoded_fresh(RFC_FORMAT_OPENEXR, &cenc, &cfr, 1u,
+                                       &cmeta, RFC_META_POLICY_PRESERVE, 0u,
+                                       NULL, 0u, &cexec.limits, &calloc_a,
+                                       &crep) == RFC_OK);
+        CHECK(crep.valid == 1 && crep.status == RFC_OK &&
+              memcmp(crep.source_hash, crep.verified_hash, 32u) == 0);
+        adp_c->close_session(csess);
+        rfc_encoded_free(&cenc);
+        rfc_frame_free(&cfr);
+        rfc_registry_release_session(RFC_FORMAT_OPENEXR);
+        CHECK(atomic_load(&cta.live) == 0u);
+    }
 
     /* Test canonical window normalization (has_windows=0 == canonical
      * has_windows=1) and single-coordinate mismatch refusal across all 8 coords */
@@ -1394,19 +1638,22 @@ static void test_refusals_malformed_preview_and_metadata_policy(void) {
     }
 
     /* 4. Non-default pixelAspectRatio, screenWindowCenter, screenWindowWidth,
-     * and extra comments attribute: refused Tier-1 under preserve; decoded and
-     * re-encoded with standard defaults under strip! */
+     * extra comments attribute, and non-canonical channel pLinear hints:
+     * refused Tier-1 under preserve; decoded and re-encoded with canonical
+     * defaults under strip! */
     {
-        uint16_t pix4[4 * 4 * 3];
-        fill_half_edge_pixels(pix4, 4u, 4u, 3u);
-        for (int k = 0; k < 4; k++) {
+        uint16_t pix4[4 * 4 * 4];
+        fill_half_edge_pixels(pix4, 4u, 4u, 4u);
+        for (int k = 0; k < 5; k++) {
             exr_build_opts bo;
-            init_default_build_opts(&bo, 4u, 4u, 3, EXR_PIXEL_HALF,
-                                    EXR_COMPRESSION_ZIP);
+            init_default_build_opts(&bo, 4u, 4u, (k == 4) ? 4 : 3,
+                                    EXR_PIXEL_HALF, EXR_COMPRESSION_ZIP);
+            size_t pix_bytes = 4u * 4u * (size_t)((k == 4) ? 4u : 3u) * 2u;
             if (k == 0) bo.par = 2.0f;
             else if (k == 1) { bo.swc.x = 1.5f; bo.swc.y = -0.5f; }
             else if (k == 2) bo.sww = 2.0f;
-            else bo.extra_comment = "camera-rig-note";
+            else if (k == 3) bo.extra_comment = "camera-rig-note";
+            else bo.non_canon_plinear = 1;
 
             uint8_t *blob = NULL;
             size_t blen = 0u;
@@ -1421,7 +1668,8 @@ static void test_refusals_malformed_preview_and_metadata_policy(void) {
             rfc_metadata dm;
             CHECK(adp->decode_session(sess, &exec, blob, blen, strip_sv, 1u,
                                       &df, &dc, &dm) == RFC_OK);
-            CHECK(dc == 1u && memcmp(df[0].data, pix4, sizeof(pix4)) == 0);
+            CHECK(dc == 1u && df[0].data_len == pix_bytes &&
+                  memcmp(df[0].data, pix4, pix_bytes) == 0);
             rfc_encoded reenc;
             CHECK(adp->encode_session(sess, &exec, df, 1u, &dm, strip_sv, 1u,
                                       &reenc) == RFC_OK);
@@ -1431,7 +1679,8 @@ static void test_refusals_malformed_preview_and_metadata_policy(void) {
             rfc_metadata dm2;
             CHECK(adp->decode_session(sess, &exec, reenc.data, reenc.len, NULL,
                                       0u, &df2, &dc2, &dm2) == RFC_OK);
-            CHECK(dc2 == 1u && memcmp(df2[0].data, pix4, sizeof(pix4)) == 0);
+            CHECK(dc2 == 1u && df2[0].data_len == pix_bytes &&
+                  memcmp(df2[0].data, pix4, pix_bytes) == 0);
             rfc_frame_free(&df2[0]);
             alloc.free(alloc.ctx, df2);
             rfc_encoded_free(&reenc);
@@ -1529,6 +1778,74 @@ static void test_refusals_malformed_preview_and_metadata_policy(void) {
         /* Truncated mid-header & truncated offset table */
         check_tier1_refusal(blob, 32u, "preserve", NULL, 0u,
                             RFC_ERR_INVALID_ARGUMENT);
+
+        /* Valid header + valid chunk offset table, but corrupt chunk header
+         * coordinate (scanline start_y out of bounds): MUST fail Tier-1 with
+         * zero frame allocations! */
+        {
+            size_t p_hdr = 8u;
+            while (p_hdr < blen && blob[p_hdr] != 0u) {
+                while (p_hdr < blen && blob[p_hdr] != 0u) p_hdr++;
+                p_hdr++;
+                while (p_hdr < blen && blob[p_hdr] != 0u) p_hdr++;
+                p_hdr++;
+                uint32_t asz = (uint32_t)blob[p_hdr] |
+                               ((uint32_t)blob[p_hdr + 1] << 8) |
+                               ((uint32_t)blob[p_hdr + 2] << 16) |
+                               ((uint32_t)blob[p_hdr + 3] << 24);
+                p_hdr += 4u + (size_t)asz;
+            }
+            size_t tbl_pos = p_hdr + 1u;
+            uint64_t chunk0_off = 0u;
+            memcpy(&chunk0_off, blob + tbl_pos, 8u);
+            CHECK(chunk0_off + 8u <= blen);
+            uint8_t *bad_ch = (uint8_t *)malloc(blen);
+            CHECK(bad_ch != NULL);
+            memcpy(bad_ch, blob, blen);
+            int32_t bad_y = 9999;
+            memcpy(bad_ch + (size_t)chunk0_off, &bad_y, 4u);
+            check_tier1_refusal(bad_ch, blen, "preserve", NULL, 0u,
+                                RFC_ERR_INVALID_ARGUMENT);
+            free(bad_ch);
+        }
+
+        /* Valid tiled header + valid offset table, but corrupt tile chunk
+         * coordinate: MUST fail Tier-1 with zero frame allocations! */
+        {
+            exr_build_opts tbo;
+            init_default_build_opts(&tbo, 8u, 8u, 3, EXR_PIXEL_HALF,
+                                    EXR_COMPRESSION_ZIP);
+            tbo.tiled = 1;
+            tbo.tile_w = 4u;
+            tbo.tile_h = 4u;
+            tbo.tile_level_mode = EXR_TILE_ONE_LEVEL;
+            uint8_t *tblob = NULL;
+            size_t tblen = 0u;
+            CHECK(build_exr_fixture(&tbo, (const uint8_t *)pix8, &tblob,
+                                    &tblen));
+            size_t p_hdr = 8u;
+            while (p_hdr < tblen && tblob[p_hdr] != 0u) {
+                while (p_hdr < tblen && tblob[p_hdr] != 0u) p_hdr++;
+                p_hdr++;
+                while (p_hdr < tblen && tblob[p_hdr] != 0u) p_hdr++;
+                p_hdr++;
+                uint32_t asz = (uint32_t)tblob[p_hdr] |
+                               ((uint32_t)tblob[p_hdr + 1] << 8) |
+                               ((uint32_t)tblob[p_hdr + 2] << 16) |
+                               ((uint32_t)tblob[p_hdr + 3] << 24);
+                p_hdr += 4u + (size_t)asz;
+            }
+            size_t tbl_pos = p_hdr + 1u;
+            uint64_t tile0_off = 0u;
+            memcpy(&tile0_off, tblob + tbl_pos, 8u);
+            CHECK(tile0_off + 20u <= tblen);
+            int32_t bad_tx = 77;
+            memcpy(tblob + (size_t)tile0_off, &bad_tx, 4u);
+            check_tier1_refusal(tblob, tblen, "preserve", NULL, 0u,
+                                RFC_ERR_INVALID_ARGUMENT);
+            free(tblob);
+        }
+
         free(blob);
     }
 
@@ -1635,23 +1952,137 @@ static rfc_status dummy_straight_encode(void *s,
 typedef struct cancel_hook_ctx {
     _Atomic(rfc_job *) job;
     atomic_int hits;
+    atomic_int cancel_invoked;
+    atomic_int timed_out;
 } cancel_hook_ctx;
 
 static void cancel_on_second_chunk_hook(void *v) {
     cancel_hook_ctx *c = (cancel_hook_ctx *)v;
     int h = atomic_fetch_add(&c->hits, 1);
     if (h == 1) {
+        uint64_t deadline = monotonic_ms() + 5000ull;
         rfc_job *j = NULL;
-        for (int spin = 0; spin < 1000000; spin++) {
+        for (;;) {
             j = atomic_load_explicit(&c->job, memory_order_acquire);
             if (j) {
                 break;
             }
+            if (monotonic_ms() >= deadline) {
+                atomic_store_explicit(&c->timed_out, 1, memory_order_release);
+                return;
+            }
+            sleep_ms(1u);
         }
-        if (j) {
-            (void)rfc_job_cancel(j);
-        }
+        atomic_store_explicit(&c->cancel_invoked, 1, memory_order_release);
+        (void)rfc_job_cancel(j);
     }
+}
+
+typedef struct thread_obs_ctx {
+    uint64_t caller_tid;
+    atomic_int hits;
+    atomic_int min_threads;
+    atomic_int max_threads;
+    atomic_int tid_mismatch;
+} thread_obs_ctx;
+
+static void observe_threads_in_flight_hook(void *v) {
+    thread_obs_ctx *o = (thread_obs_ctx *)v;
+    atomic_fetch_add(&o->hits, 1);
+    if (current_thread_id_u64() != o->caller_tid) {
+        atomic_store(&o->tid_mismatch, 1);
+    }
+    int tc = current_process_thread_count();
+    int cur_min = atomic_load(&o->min_threads);
+    while (tc < cur_min &&
+           !atomic_compare_exchange_weak(&o->min_threads, &cur_min, tc)) {}
+    int cur_max = atomic_load(&o->max_threads);
+    while (tc > cur_max &&
+           !atomic_compare_exchange_weak(&o->max_threads, &cur_max, tc)) {}
+}
+
+/* Dummy premultiplied RGBA_HALF source carrying BOTH ICC and EXIF so a real
+ * job targeting RFC_FORMAT_OPENEXR exercises preflight, encode, and verify
+ * for unacknowledged EXIF, acknowledged EXIF, and metadata=strip. */
+static const uint8_t k_ack_icc[16] = {
+    0, 0, 0, 16, 'e', 'x', 'r', 'a', 'c', 'k', 'i', 'c', 'c', 1, 2, 3
+};
+static uint8_t g_ack_exif[26];
+static uint16_t g_ack_pix[4 * 4 * 4];
+
+static rfc_status dummy_meta_probe(void *s,
+                                   const rfc_exec_context *e,
+                                   const uint8_t *b,
+                                   size_t n,
+                                   rfc_image_probe *p) {
+    (void)s; (void)b; (void)n;
+    const rfc_allocator *al = rfc_exec_allocator(e);
+    memset(p, 0, sizeof(*p));
+    p->frame_count = 1u;
+    p->first_frame.format = RFC_SAMPLE_RGBA_HALF;
+    p->first_frame.alpha = RFC_ALPHA_PREMULTIPLIED;
+    p->first_frame.width = 4u;
+    p->first_frame.height = 4u;
+    p->first_frame.stride_bytes = 32u;
+    p->first_frame.bits_per_sample = 16u;
+    p->total_pixels = 16u;
+    p->total_decoded_bytes = 128u;
+    uint8_t *ic = (uint8_t *)al->alloc(al->ctx, sizeof(k_ack_icc));
+    uint8_t *ex = (uint8_t *)al->alloc(al->ctx, sizeof(g_ack_exif));
+    if (!ic || !ex) {
+        if (ic) al->free(al->ctx, ic);
+        if (ex) al->free(al->ctx, ex);
+        return RFC_ERR_OUT_OF_MEMORY;
+    }
+    memcpy(ic, k_ack_icc, sizeof(k_ack_icc));
+    memcpy(ex, g_ack_exif, sizeof(g_ack_exif));
+    p->container_meta.icc = ic;
+    p->container_meta.icc_len = sizeof(k_ack_icc);
+    p->container_meta.exif = ex;
+    p->container_meta.exif_len = sizeof(g_ack_exif);
+    return RFC_OK;
+}
+
+static rfc_status dummy_meta_decode(void *s,
+                                    const rfc_exec_context *e,
+                                    const uint8_t *b,
+                                    size_t n,
+                                    const rfc_setting_value *sv,
+                                    size_t sc,
+                                    rfc_frame **f,
+                                    size_t *c,
+                                    rfc_metadata *m) {
+    (void)s; (void)b; (void)n; (void)sv; (void)sc;
+    const rfc_allocator *al = rfc_exec_allocator(e);
+    rfc_layout lay = {RFC_SAMPLE_RGBA_HALF, RFC_ALPHA_PREMULTIPLIED, 4u, 4u,
+                      32u, 16u};
+    rfc_metadata fm;
+    memset(&fm, 0, sizeof(fm));
+    fm.icc = k_ack_icc;
+    fm.icc_len = sizeof(k_ack_icc);
+    fm.exif = g_ack_exif;
+    fm.exif_len = sizeof(g_ack_exif);
+    rfc_frame *fr = (rfc_frame *)al->alloc(al->ctx, sizeof(*fr));
+    if (!fr) {
+        return RFC_ERR_OUT_OF_MEMORY;
+    }
+    memset(fr, 0, sizeof(*fr));
+    rfc_status st = rfc_exec_alloc_frame(e, &fr[0], &lay, &fm);
+    if (st != RFC_OK) {
+        al->free(al->ctx, fr);
+        return st;
+    }
+    memcpy(fr[0].data, g_ack_pix, sizeof(g_ack_pix));
+    *f = fr;
+    *c = 1u;
+    if (m) {
+        memset(m, 0, sizeof(*m));
+        m->icc = fr[0].metadata.icc;
+        m->icc_len = fr[0].metadata.icc_len;
+        m->exif = fr[0].metadata.exif;
+        m->exif_len = fr[0].metadata.exif_len;
+    }
+    return RFC_OK;
 }
 
 static void test_jobs_budget_cancel_threads_and_file_safety(void) {
@@ -1697,6 +2128,131 @@ static void test_jobs_budget_cancel_threads_and_file_safety(void) {
         CHECK(atomic_load(&g_probe_decode_calls) == 0);
 
         rfc_job_release(job);
+        rfc_job_slot_destroy(slot);
+        rfc_scheduler_destroy(sched);
+        CHECK(rfc_registry_unregister_session(RFC_FORMAT_TIFF) == RFC_OK);
+    }
+
+    /* 1b. End-to-end job carrying BOTH ICC and EXIF targeting OpenEXR:
+     * unacknowledged EXIF fails preflight/encode; acknowledged EXIF succeeds
+     * through encode + fresh verify preserving ICC and reporting EXIF;
+     * metadata=strip succeeds and drops both ICC and EXIF. */
+    {
+        CHECK(rfc_exif_build_orientation_tiff26(RFC_ORIENTATION_NORMAL,
+                                                g_ack_exif) == RFC_OK);
+        fill_half_edge_pixels(g_ack_pix, 4u, 4u, 4u);
+        static const rfc_session_adapter k_dummy_meta_tiff = {
+            RFC_CODEC_ABI_VERSION, RFC_FORMAT_TIFF, dummy_straight_open,
+            dummy_straight_close,  dummy_meta_probe, dummy_straight_encode,
+            dummy_meta_decode, NULL, NULL
+        };
+        CHECK(rfc_registry_register_session(&k_dummy_meta_tiff) == RFC_OK);
+
+        rfc_scheduler_config cfg;
+        rfc_scheduler_config_default(&cfg);
+        cfg.memory_budget_bytes = 64ull * 1024ull * 1024ull;
+        rfc_scheduler *sched = rfc_scheduler_create(&cfg);
+        CHECK(sched != NULL);
+        rfc_job_slot *slot = rfc_job_slot_create();
+        CHECK(slot != NULL);
+
+        static const uint8_t fake_tiff[8] = {'I', 'I', 42, 0, 8, 0, 0, 0};
+        char dst_ack[600], dst_strip[600];
+        snprintf(dst_ack, sizeof(dst_ack), "%s/job_ack_exif.exr", tdir);
+        snprintf(dst_strip, sizeof(dst_strip), "%s/job_strip_meta.exr", tdir);
+        remove_file_quiet(dst_ack);
+        remove_file_quiet(dst_strip);
+
+        /* (a) Unacknowledged EXIF under preserve -> RFC_ERR_METADATA_POLICY */
+        rfc_layout src_lay = {RFC_SAMPLE_RGBA_HALF, RFC_ALPHA_PREMULTIPLIED, 4u,
+                              4u, 32u, 16u};
+        rfc_io_sink sink_unack;
+        memset(&sink_unack, 0, sizeof(sink_unack));
+        sink_unack.path_utf8 = dst_ack;
+        rfc_job_spec sp;
+        memset(&sp, 0, sizeof(sp));
+        sp.source_format = RFC_FORMAT_TIFF;
+        sp.target_format = RFC_FORMAT_OPENEXR;
+        sp.source_bytes = fake_tiff;
+        sp.source_size = sizeof(fake_tiff);
+        sp.source_layout = &src_lay;
+        sp.io_sink = &sink_unack;
+        sp.requested_codec_threads = 1u;
+        rfc_job *j_unack = NULL;
+        CHECK(rfc_scheduler_submit(sched, slot, &sp, &j_unack) == RFC_OK);
+        CHECK(rfc_job_wait(j_unack, 10000u) == RFC_OK);
+        rfc_job_snapshot snap;
+        CHECK(rfc_job_snapshot_get(j_unack, &snap) == RFC_OK);
+        CHECK(snap.state == RFC_JOB_FAILED &&
+              snap.status == RFC_ERR_METADATA_POLICY);
+        rfc_job_release(j_unack);
+
+        /* (b) Acknowledged EXIF under preserve -> SUCCEEDS end-to-end! */
+        sp.acknowledged_unsupported_metadata = RFC_META_ITEM_EXIF;
+        rfc_job *j_ack = NULL;
+        CHECK(rfc_scheduler_submit(sched, slot, &sp, &j_ack) == RFC_OK);
+        CHECK(rfc_job_wait(j_ack, 10000u) == RFC_OK);
+        CHECK(rfc_job_snapshot_get(j_ack, &snap) == RFC_OK);
+        CHECK(snap.state == RFC_JOB_SUCCEEDED && snap.status == RFC_OK);
+        rfc_verify_report vrep;
+        CHECK(rfc_job_verify_report_get(j_ack, &vrep) == RFC_OK);
+        CHECK(vrep.valid == 1 && vrep.status == RFC_OK &&
+              vrep.meta_outcome == RFC_VERIFY_META_UNSUPPORTED_ITEMS_NAMED &&
+              (vrep.metadata.preserved_items & RFC_META_ITEM_ICC) != 0u &&
+              (vrep.metadata.unsupported_items & RFC_META_ITEM_EXIF) != 0u);
+        rfc_job_release(j_ack);
+
+        size_t ack_len = 0u;
+        uint8_t *ack_bytes = read_file_bytes(dst_ack, &ack_len);
+        CHECK(ack_bytes != NULL && ack_len > 0u);
+        if (ack_bytes) {
+            const rfc_session_adapter *exr_adp =
+                rfc_registry_acquire_session(RFC_FORMAT_OPENEXR);
+            rfc_exec_context dexec;
+            tracked_alloc dta;
+            rfc_allocator dalloc;
+            init_exec(&dexec, &dta, &dalloc, NULL);
+            void *dsess = NULL;
+            CHECK(exr_adp->open_session(&dexec, &dsess) == RFC_OK);
+            rfc_frame *df = NULL;
+            size_t dc = 0u;
+            rfc_metadata dm;
+            CHECK(exr_adp->decode_session(dsess, &dexec, ack_bytes, ack_len,
+                                          NULL, 0u, &df, &dc, &dm) == RFC_OK);
+            CHECK(dc == 1u &&
+                  memcmp(df[0].data, g_ack_pix, sizeof(g_ack_pix)) == 0 &&
+                  df[0].metadata.icc_len == sizeof(k_ack_icc) &&
+                  memcmp(df[0].metadata.icc, k_ack_icc, sizeof(k_ack_icc)) ==
+                      0 &&
+                  df[0].metadata.exif_len == 0u);
+            rfc_frame_free(&df[0]);
+            dalloc.free(dalloc.ctx, df);
+            exr_adp->close_session(dsess);
+            rfc_registry_release_session(RFC_FORMAT_OPENEXR);
+            free(ack_bytes);
+        }
+
+        /* (c) metadata=strip -> SUCCEEDS end-to-end and drops ICC + EXIF */
+        rfc_io_sink sink_st;
+        memset(&sink_st, 0, sizeof(sink_st));
+        sink_st.path_utf8 = dst_strip;
+        rfc_setting_value strip_sv[] = {{"metadata", "strip"}};
+        sp.io_sink = &sink_st;
+        sp.settings = strip_sv;
+        sp.setting_count = 1u;
+        sp.acknowledged_unsupported_metadata = 0u;
+        rfc_job *j_st = NULL;
+        CHECK(rfc_scheduler_submit(sched, slot, &sp, &j_st) == RFC_OK);
+        CHECK(rfc_job_wait(j_st, 10000u) == RFC_OK);
+        CHECK(rfc_job_snapshot_get(j_st, &snap) == RFC_OK);
+        CHECK(snap.state == RFC_JOB_SUCCEEDED && snap.status == RFC_OK);
+        CHECK(rfc_job_verify_report_get(j_st, &vrep) == RFC_OK);
+        CHECK(vrep.valid == 1 && vrep.status == RFC_OK &&
+              vrep.meta_outcome == RFC_VERIFY_META_STRIPPED_EXPLICITLY);
+        rfc_job_release(j_st);
+
+        remove_file_quiet(dst_ack);
+        remove_file_quiet(dst_strip);
         rfc_job_slot_destroy(slot);
         rfc_scheduler_destroy(sched);
         CHECK(rfc_registry_unregister_session(RFC_FORMAT_TIFF) == RFC_OK);
@@ -1872,6 +2428,8 @@ static void test_jobs_budget_cancel_threads_and_file_safety(void) {
         cancel_hook_ctx ch_ctx;
         atomic_init(&ch_ctx.job, NULL);
         atomic_init(&ch_ctx.hits, 0);
+        atomic_init(&ch_ctx.cancel_invoked, 0);
+        atomic_init(&ch_ctx.timed_out, 0);
         rfc_codecs_exr_set_hook_for_testing(cancel_on_second_chunk_hook,
                                             &ch_ctx);
         /* Use non-existing target for deterministic cancel rollback check */
@@ -1884,6 +2442,8 @@ static void test_jobs_budget_cancel_threads_and_file_safety(void) {
         atomic_store_explicit(&ch_ctx.job, j_can, memory_order_release);
         CHECK(rfc_job_wait(j_can, 15000u) == RFC_OK);
         rfc_codecs_exr_set_hook_for_testing(NULL, NULL);
+        CHECK(atomic_load(&ch_ctx.timed_out) == 0);
+        CHECK(atomic_load(&ch_ctx.cancel_invoked) == 1);
         CHECK(rfc_job_snapshot_get(j_can, &sn) == RFC_OK);
         CHECK(sn.state == RFC_JOB_CANCELLED && sn.status == RFC_ERR_CANCELLED);
         {
@@ -1978,20 +2538,47 @@ static void test_jobs_budget_cancel_threads_and_file_safety(void) {
         CHECK(adp->open_session(&exec, &sess) == RFC_OK);
 
         int t_before = current_process_thread_count();
+        CHECK(t_before > 0);
+
+        thread_obs_ctx obs_enc;
+        obs_enc.caller_tid = current_thread_id_u64();
+        atomic_init(&obs_enc.hits, 0);
+        atomic_init(&obs_enc.min_threads, INT_MAX);
+        atomic_init(&obs_enc.max_threads, 0);
+        atomic_init(&obs_enc.tid_mismatch, 0);
+        rfc_codecs_exr_set_hook_for_testing(observe_threads_in_flight_hook,
+                                            &obs_enc);
         rfc_encoded enc;
         CHECK(adp->encode_session(sess, &exec, &fr, 1u, NULL, NULL, 0u, &enc) ==
               RFC_OK);
+        rfc_codecs_exr_set_hook_for_testing(NULL, NULL);
         int t_enc = current_process_thread_count();
+        CHECK(t_enc == t_before);
+        CHECK(atomic_load(&obs_enc.hits) >= 4);
+        CHECK(atomic_load(&obs_enc.tid_mismatch) == 0);
+        CHECK(atomic_load(&obs_enc.min_threads) > 0);
+        CHECK(atomic_load(&obs_enc.max_threads) == t_before);
+
+        thread_obs_ctx obs_dec;
+        obs_dec.caller_tid = current_thread_id_u64();
+        atomic_init(&obs_dec.hits, 0);
+        atomic_init(&obs_dec.min_threads, INT_MAX);
+        atomic_init(&obs_dec.max_threads, 0);
+        atomic_init(&obs_dec.tid_mismatch, 0);
+        rfc_codecs_exr_set_hook_for_testing(observe_threads_in_flight_hook,
+                                            &obs_dec);
         rfc_frame *df = NULL;
         size_t dc = 0u;
         rfc_metadata dm;
         CHECK(adp->decode_session(sess, &exec, enc.data, enc.len, NULL, 0u, &df,
                                   &dc, &dm) == RFC_OK);
+        rfc_codecs_exr_set_hook_for_testing(NULL, NULL);
         int t_dec = current_process_thread_count();
-        if (t_before > 0) {
-            CHECK(t_enc == t_before);
-            CHECK(t_dec == t_before);
-        }
+        CHECK(t_dec == t_before);
+        CHECK(atomic_load(&obs_dec.hits) >= 4);
+        CHECK(atomic_load(&obs_dec.tid_mismatch) == 0);
+        CHECK(atomic_load(&obs_dec.min_threads) > 0);
+        CHECK(atomic_load(&obs_dec.max_threads) == t_before);
 
         rfc_frame_free(&df[0]);
         alloc.free(alloc.ctx, df);

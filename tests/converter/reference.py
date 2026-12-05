@@ -1023,6 +1023,7 @@ def encode_openexr_ex(
     screen_window_center: tuple[float, float] = (0.0, 0.0),
     screen_window_width: float = 1.0,
     extra_attrs: list[tuple[str, str, bytes]] | None = None,
+    p_linear: dict[str, int] | None = None,
 ) -> bytes:
     """Clean-room single-part scanline OpenEXR encoder supporting NONE (0) and ZIP (3)."""
     if pixel_type not in (1, 2):
@@ -1045,8 +1046,10 @@ def encode_openexr_ex(
 
     chlist = bytearray()
     for cname in ch_names:
+        default_pl = 1 if cname == "A" else 0
+        pl = p_linear[cname] if (p_linear is not None and cname in p_linear) else default_pl
         chlist.extend(cname.encode("ascii") + b"\x00")
-        chlist.extend(struct.pack("<IB3xii", pixel_type, 0, 1, 1))
+        chlist.extend(struct.pack("<IB3xii", pixel_type, pl, 1, 1))
     chlist.append(0)
 
     def attr(name: str, atype: str, val: bytes) -> bytes:
@@ -1140,16 +1143,27 @@ def decode_openexr_ex(blob: bytes) -> dict[str, Any]:
         pos = v_start + alen
     pos += 1  # end-of-header null byte
 
-    for req in ("compression", "dataWindow", "displayWindow", "channels", "lineOrder"):
-        if req not in attrs:
-            raise ValueError(f"missing required OpenEXR header attribute {req!r}")
-    if len(attrs["compression"][1]) != 1:
-        raise ValueError("invalid OpenEXR compression attribute")
+    req_spec = (
+        ("compression", "compression", 1),
+        ("dataWindow", "box2i", 16),
+        ("displayWindow", "box2i", 16),
+        ("channels", "chlist", None),
+        ("lineOrder", "lineOrder", 1),
+        ("pixelAspectRatio", "float", 4),
+        ("screenWindowCenter", "v2f", 8),
+        ("screenWindowWidth", "float", 4),
+    )
+    for req_name, req_type, req_len in req_spec:
+        if req_name not in attrs:
+            raise ValueError(f"missing required OpenEXR header attribute {req_name!r}")
+        got_type, got_val = attrs[req_name]
+        if got_type != req_type:
+            raise ValueError(f"invalid OpenEXR {req_name!r} type {got_type!r} (expected {req_type!r})")
+        if req_len is not None and len(got_val) != req_len:
+            raise ValueError(f"invalid OpenEXR {req_name!r} length {len(got_val)} (expected {req_len})")
     comp = attrs["compression"][1][0]
     if comp not in (0, 3):
         raise ValueError(f"pure-Python EXR oracle decodes NONE(0) and ZIP(3), got {comp}")
-    if len(attrs["dataWindow"][1]) != 16 or len(attrs["displayWindow"][1]) != 16:
-        raise ValueError("invalid OpenEXR window box")
     dw = struct.unpack("<iiii", attrs["dataWindow"][1])
     disp = struct.unpack("<iiii", attrs["displayWindow"][1])
     x0, y0, x1, y1 = dw
@@ -1160,21 +1174,23 @@ def decode_openexr_ex(blob: bytes) -> dict[str, Any]:
 
     cb = attrs["channels"][1]
     cp = 0
-    exr_channels: list[tuple[str, int]] = []
+    exr_channels: list[tuple[str, int, int]] = []
     while cp < len(cb) and cb[cp] != 0:
         ce = cb.find(0, cp)
         if ce < 0 or ce + 17 > len(cb):
             raise ValueError("truncated OpenEXR channel definition")
         cname = cb[cp:ce].decode("ascii")
-        ptype, _plin, xs, ys = struct.unpack_from("<IB3xii", cb, ce + 1)
+        ptype, plin, xs, ys = struct.unpack_from("<IB3xii", cb, ce + 1)
         if xs != 1 or ys != 1:
             raise ValueError("sub-sampled EXR channels unsupported")
-        exr_channels.append((cname, ptype))
+        if plin not in (0, 1):
+            raise ValueError(f"invalid OpenEXR channel pLinear value {plin}")
+        exr_channels.append((cname, ptype, plin))
         cp = ce + 17
     if cp >= len(cb) or cb[cp] != 0 or not exr_channels:
         raise ValueError("invalid OpenEXR channel list")
     pixel_type = exr_channels[0][1]
-    if pixel_type not in (1, 2) or any(pt != pixel_type for _, pt in exr_channels):
+    if pixel_type not in (1, 2) or any(pt != pixel_type for _, pt, _ in exr_channels):
         raise ValueError("unsupported OpenEXR pixel type")
     word_bytes = 2 if pixel_type == 1 else 4
 
@@ -1225,14 +1241,15 @@ def decode_openexr_ex(blob: bytes) -> dict[str, Any]:
                     dst = ((y_idx * width + x) * num_ch + cidx) * word_bytes
                     out[dst : dst + word_bytes] = w_bytes
 
-    ch_tuple = tuple(c for c, _ in exr_channels)
+    ch_tuple = tuple(c for c, _, _ in exr_channels)
+    p_linear_map = {c: pl for c, _, pl in exr_channels}
     icc_type: str | None = None
     icc_bytes: bytes | None = None
     if "iccProfile" in attrs:
         icc_type, icc_bytes = attrs["iccProfile"]
-    par = struct.unpack("<f", attrs["pixelAspectRatio"][1])[0] if "pixelAspectRatio" in attrs and len(attrs["pixelAspectRatio"][1]) == 4 else None
-    swc = struct.unpack("<ff", attrs["screenWindowCenter"][1]) if "screenWindowCenter" in attrs and len(attrs["screenWindowCenter"][1]) == 8 else None
-    sww = struct.unpack("<f", attrs["screenWindowWidth"][1])[0] if "screenWindowWidth" in attrs and len(attrs["screenWindowWidth"][1]) == 4 else None
+    par = struct.unpack("<f", attrs["pixelAspectRatio"][1])[0]
+    swc = struct.unpack("<ff", attrs["screenWindowCenter"][1])
+    sww = struct.unpack("<f", attrs["screenWindowWidth"][1])[0]
 
     # Build canonical R,G,B[,A] interleaved bytes when channel set is RGB or RGBA.
     canon_bytes: bytes | None = None
@@ -1254,6 +1271,7 @@ def decode_openexr_ex(blob: bytes) -> dict[str, Any]:
         "width": width,
         "height": height,
         "channels": ch_tuple,
+        "p_linear": p_linear_map,
         "pixel_type": pixel_type,
         "compression": comp,
         "data_window": dw,
