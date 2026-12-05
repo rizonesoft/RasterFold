@@ -1,44 +1,45 @@
 # Native converter design contract
 
-This is the planned native surface, owned by `D10 T03`; it does not describe an implemented application. The converter is a Windows x64 desktop application built on the Resolute launcher's stack (operator decision 2026-11-11): C++23 on llvm-mingw with CMake and Ninja, the statically linked `resolute-ui` library (Direct2D and DirectWrite, namespace `rui::`) and its Lucide glyph set, both now in `rizonesoft/Resolute-SDK` under `shared/` (moved from the launcher repository on 2026-11-15). Resolute-SDK's `DESIGN.md` is the governing design contract for rendering, colour tokens, typography, spacing, motion, iconography, window chrome, accessibility and tone; this document adds only what is specific to an image converter, and where the two disagree `DESIGN.md` wins. A converter surface never draws a control `resolute-ui` provides and never hardcodes a colour, font size or spacing value. User-supplied SVG is not an image decoder or executable input.
+This is the planned native surface, owned by `D10 T03`; it does not describe an implemented application. The converter is a Windows x64 desktop application built on `rizonesoft/ImpossibleSDK` and Impossible UI (operator decision 2026-12-06, updating the 2026-11-11 Resolute-SDK choice while keeping the same tool-window UI layout): portable C on llvm-mingw with CMake and Ninja, software-rendered Windows 11 controls (`im_` prefix, `im_theme`, `im_palette`, `im_host_*`) driven by WinUI 3 MIT values and checked against Impossible SDK's published Win32 import tiers (`abi/tiers.json`). Impossible SDK's design and control contracts are the governing foundation for rendering, theme tokens (`IM_DARK`, `IM_LIGHT`, `IM_CONTRAST`), typography, spacing, motion, window chrome, accessibility and tone; this document defines the tool-window layout and what is specific to an image converter. A converter surface never draws a control Impossible UI provides and never hardcodes a colour, font size or spacing value. User-supplied SVG is not an image decoder or executable input.
 
-This file is the contract for a 1:1 implementation: every region, dimension, token, glyph and string the converter owns is stated here, and an implementation matches it within the tolerance in [Fidelity](#fidelity). [`converter-reference.html`](converter-reference.html) in this folder draws the same screens as a visual reference; where the drawing and this file disagree, this file wins and the drawing is corrected. Metrics were read from `resolute-ui` at Resolute-SDK `bddf5860` (2026-11-22; `d716309` changed only `DESIGN.md` section 14's scope); `D10 T03 §1` re-reads them at the commit it pins and corrects this file in the same commit if they moved.
+This file is the contract for a 1:1 implementation: every region, dimension, token, glyph and string the converter owns is stated here, and an implementation matches it within the tolerance in [Fidelity](#fidelity). [`converter-reference.html`](converter-reference.html) in this folder draws the same screens as a visual reference; where the drawing and this file disagree, this file wins and the drawing is corrected. SDK facts were read from `rizonesoft/ImpossibleSDK` at `1bf93e22` (2026-12-02); `D10 T03 §1` re-reads them at the commit it pins and corrects this file in the same commit if they moved.
 
 ## Decisions
 
-- **Layout (operator, 2026-11-22).** Chosen from three mockups (a queue, a single-image workbench and a codec scoreboard): the Resolute tool window of `DESIGN.md` section 16 with the queue as the first section and the scoreboard as Compare. Reversal cost: re-authoring this file and the shell, flow, comparison and sample items of `D10 T03`; nothing is built yet.
-- **Application icon (operator, 2026-11-22).** The converter keeps RasterFold's own mark, `assets/brand/icon.svg` (the folded pixel on its rounded navy tile), in the caption, taskbar and `.ico`. RasterFold is not a Resolute suite tool: `DESIGN.md` section 14 binds suite tools only (scoped so at Resolute-SDK `d716309`), so the mark follows RasterFold's brand, not the suite's icon construction. Reversal cost: none for the converter; the mark is shared with the codec and the site.
+- **UI SDK (operator, 2026-12-06).** Switched the planned converter interface from `rizonesoft/Resolute-SDK` (`resolute-ui`, C++23, Direct2D) to `rizonesoft/ImpossibleSDK` (Impossible UI, portable C, software-rendered Windows 11 controls, `abi/tiers.json` import check) before any UI code was written, keeping the exact same tool-window UI layout below. Reversal cost: re-authoring this file and `D10 T03` for another toolkit; nothing in `D10 T03` is built yet.
+- **Layout (operator, 2026-11-22).** Chosen from three mockups (a queue, a single-image workbench and a codec scoreboard): the tool window with the queue as the first section and the scoreboard as Compare. Reversal cost: re-authoring this file and the shell, flow, comparison and sample items of `D10 T03`; nothing is built yet.
+- **Application icon (operator, 2026-11-22).** The converter keeps RasterFold's own mark, `assets/brand/icon.svg` (the folded pixel on its rounded navy tile), in the caption, taskbar and `.ico`. Reversal cost: none for the converter; the mark is shared with the codec and the site.
 
 ## Window
 
 | Element | Owner | Value at 100% |
 | ------- | ----- | ------------- |
-| Default client size | converter | 1280 x 800 DIP, centred on the primary monitor on first run; afterwards remembered per monitor (`DESIGN.md` section 5) |
+| Default client size | converter | 1280 x 800 DIP, centred on the primary monitor on first run; afterwards remembered per monitor |
 | Minimum client size | converter | 720 x 480 DIP |
-| Caption | `resolute-ui` | 32 DIP tall; RasterFold mark 16 x 16 DIP at `SpacingMD` from the left edge, vertically centred; title "RasterFold Converter" in Body 13 Regular, `text`, `SpacingSM` after the mark |
-| Caption buttons | `resolute-ui` | Minimize, maximize and close, each 46 x 32 DIP with a 10 DIP glyph (the Windows 11 metrics); hover fills `surfaceHover`, close hover uses the system close red with white glyph; snap layout flyout on maximize hover |
-| Backdrop and corners | `resolute-ui` | `Theme::ApplyBackdrop` and rounded Windows 11 corners (`DESIGN.md` section 8) |
+| Caption | Impossible UI | 32 DIP tall; RasterFold mark 16 x 16 DIP at `SpacingMD` from the left edge, vertically centred; title "RasterFold Converter" in Body 13 Regular, `text`, `SpacingSM` after the mark |
+| Caption buttons | Impossible UI | Minimize, maximize and close, each 46 x 32 DIP with a 10 DIP glyph (the Windows 11 metrics); hover fills `surfaceHover`, close hover uses the system close red with white glyph; snap layout flyout on maximize hover |
+| Backdrop and corners | Impossible UI | Impossible UI material/backdrop and rounded Windows 11 corners |
 | Taskbar | converter | Progress across all running jobs of the active section; nothing decorative |
 
-The caption, sidebar, list and status bar are `resolute-ui`'s. If the pinned library misses a metric in this file, the fix goes upstream into Resolute-SDK and the converter never draws its own.
+The caption, sidebar, list and status bar use Impossible UI controls wherever the pinned SDK provides them; any control Impossible UI does not yet provide is built once under `converter/app/controls/` on Impossible UI's drawing, theme and host primitives and listed in `docs/converter-building.md` as an upstream candidate for `rizonesoft/ImpossibleSDK`.
 
 ## Geometry
 
-Values are device-independent pixels (DIP) at 100% and scale with `rui::Dpi` per monitor. Converter-owned values live in one header, `converter/app/layout.hpp`, as named constants built from the `DESIGN.md` section 5 spacing tokens (`SpacingXS` 4, `SpacingSM` 8, `SpacingMD` 12, `SpacingLG` 16, `SpacingXL` 24, then 32, 40, 48); the pinned library has no spacing tokens yet, so `layout.hpp` declares them under those names and they are an upstream candidate listed in `docs/converter-building.md`. Rows marked `resolute-ui` record the library's own constant for the fidelity check; the converter never overrides them.
+Values are device-independent pixels (DIP) at 100% and scale with Impossible SDK's per-monitor DPI helpers. Converter-owned values live in one header, `converter/app/layout.h`, as named constants built from the spacing tokens (`SpacingXS` 4, `SpacingSM` 8, `SpacingMD` 12, `SpacingLG` 16, `SpacingXL` 24, then 32, 40, 48). Rows marked Impossible UI record the SDK's own constant for the fidelity check; the converter never overrides them.
 
 | Region | Owner | Normal density | Compact density |
 | ------ | ----- | -------------- | --------------- |
-| Sidebar width (expanded) | `resolute-ui` (`Sidebar::BASE_WIDTH`) | 200 | 200 |
-| Sidebar item height | `resolute-ui` (`Sidebar::BASE_ITEM_HEIGHT`) | 40 | 40 |
-| Sidebar collapse | `resolute-ui` | to icons below 600 DIP window width | same |
+| Sidebar width (expanded) | Impossible UI | 200 | 200 |
+| Sidebar item height | Impossible UI | 40 | 40 |
+| Sidebar collapse | Impossible UI | to icons below 600 DIP window width | same |
 | Content header height | converter | 56 | 48 |
 | Content header padding | converter | `SpacingLG` left and right | `SpacingMD` |
 | Content header title | converter | Subtitle 16 SemiBold, `text`, truncates with ellipsis and tooltip | same |
 | Header button | converter control | 32 tall, `SpacingMD` horizontal padding, 16 DIP glyph then `SpacingSM` then label in Body 13; gap `SpacingSM` between buttons | 28 tall |
 | Primary button | converter control | as header button, fill `accent`, label and glyph `background`, SemiBold; always the rightmost header action | same |
-| List header height | `resolute-ui` (`ListView::BASE_HEADER_HEIGHT`) | 32 | 32 |
-| List row height | `resolute-ui` (`ListView::BASE_ROW_HEIGHT`) | 28 | 28 until the library exposes a compact row, then 24 |
-| List cell padding | `resolute-ui` (`ListView::BASE_PADDING_X`) | 8 | 8 |
+| List header height | Impossible UI | 32 | 32 |
+| List row height | Impossible UI | 28 | 24 (or 28 until compact row lands) |
+| List cell padding | Impossible UI | 8 | 8 |
 | Detail panel width | converter | 280, `SpacingLG` padding, `SpacingMD` between fields | 256, `SpacingMD` padding, `SpacingSM` between fields |
 | Detail panel preview | converter | full panel width minus padding, 160 tall, image fitted, neutral ground | 128 tall |
 | Field label | converter | Caption 11 Regular, `textSecondary`, `SpacingXS` above its control | same |
@@ -48,7 +49,7 @@ Values are device-independent pixels (DIP) at 100% and scale with `rui::Dpi` per
 | Comparison pane minimum | converter | 240 tall | 200 |
 | Pane label | converter | Caption 11 SemiBold on `scrim`, `SpacingSM` inset from the pane corner, white text | same |
 | Wipe handle | converter control | 2 DIP line in `accent`; 24 x 24 DIP grab target centred on it with the position in Caption 11 | same |
-| Status bar height | `resolute-ui` (`StatusBar::BASE_HEIGHT`) | 26 | 26 |
+| Status bar height | Impossible UI | 26 | 26 |
 | Focus ring | all controls | 2 DIP `accent`, 1 DIP offset | same |
 
 Every hit target is at least 24 x 24 DIP. Below 960 DIP of content width the detail panel moves under the list at full width and its preview keeps its height; below 600 DIP of window width the sidebar collapses (library behaviour) and the comparison pane switches from side by side to wipe, keeping the common zoom centre.
@@ -62,7 +63,7 @@ The sidebar lists Images, Compare and Samples, then the framework's Activity, Se
 The first section: the images the tool acts on, one row each.
 
 - **Header:** title "Images"; actions Add images, Add folder, then the primary action. The primary reads "Convert N" (N = rows in Ready) and is disabled with the tooltip "Add images to convert" when N is 0; while any job runs it reads "Cancel" and cancels every running job of the section.
-- **List:** `rui::ListView` in Details mode, virtualized, multi-select, sortable by every column. Columns, left to right:
+- **List:** virtualized Details list control (Impossible UI or `converter/app/controls/`), multi-select, sortable by every column. Columns, left to right:
 
 | Column | Width | Alignment | Content |
 | ------ | ----: | --------- | ------- |
@@ -74,7 +75,7 @@ The first section: the images the tool acts on, one row each.
 | State | 144 | left | the state glyph (16 DIP) then the state word, from [Row states](#row-states) |
 
 - **Detail panel:** on the right, for the selected row (or the first selected of several). Top to bottom: preview, then the fields Output format (drop-down of formats the capability registry allows for this source; a disabled entry states why), Effort (drop-down: Fast, Balanced, Thorough), Threads (drop-down: Automatic, then 1 to the logical processor count), Destination (drop-down: Beside the original, Choose folder...), and a line of facts in Caption 11 `textSecondary`: source format, bit depth, alpha, colour profile. With several rows selected, a field whose values differ shows "Mixed" and a change applies to all selected rows. With nothing selected the panel shows "Select an image to see its settings" in Body 13 `textSecondary`, centred.
-- **Row actions:** context menu (`rui::PopupMenu`) and keyboard: Convert (Enter), Cancel, Retry, Compare (opens the row's source in Compare), Show in folder, Remove from list (Delete). Remove never deletes a file.
+- **Row actions:** context menu and keyboard: Convert (Enter), Cancel, Retry, Compare (opens the row's source in Compare), Show in folder, Remove from list (Delete). Remove never deletes a file.
 - **Drop:** files or folders dropped anywhere on the section add rows; a dragged-over section shows a 2 DIP `accent` inset outline and "Drop to add images" centred in Subtitle 16.
 
 ### Row states
@@ -102,7 +103,7 @@ Rotation stops under reduced motion; the glyph stays still and the word carries 
 One source encoded by every bundled codec under the same preservation policy.
 
 - **Header:** title is the source file name; actions Open, Run again, then the primary "Save selected" (disabled until a verified row is selected).
-- **Codec list:** `rui::ListView` in Details mode, single select, one row per bundled codec that accepts the source. Default sort is output size ascending; an unverified, failed or unsupported result sorts after every verified one whatever the sort column, so it can never rank as successful. Columns:
+- **Codec list:** Details list control, single select, one row per bundled codec that accepts the source. Default sort is output size ascending; an unverified, failed or unsupported result sorts after every verified one whatever the sort column, so it can never rank as successful. Columns:
 
 | Column | Width | Alignment | Content |
 | ------ | ----: | --------- | ------- |
@@ -119,7 +120,7 @@ One source encoded by every bundled codec under the same preservation policy.
 ### Samples
 
 - **Header:** title "Samples"; primary action "Try sample", which opens the selected sample in Compare through the real import, encode and verify flow, with no precomputed figures.
-- **List:** `rui::ListView` in Details mode, columns Name (fills), Kind (128: Photograph, Text, Graphics, Transparency, High depth), Dimensions (112, right), Licence (128). Provenance in the row tooltip.
+- **List:** Details list control, columns Name (fills), Kind (128: Photograph, Text, Graphics, Transparency, High depth), Dimensions (112, right), Licence (128). Provenance in the row tooltip.
 
 ### Activity, Settings and About
 
@@ -148,11 +149,11 @@ Side-by-side views share zoom and pan in image coordinates. Offer fit, actual pi
 
 ## Strings
 
-Every user-facing string resolves from the language pack (`converter/app/strings.cpp`); the English values are the ones in this file, quoted exactly. Labels are sentence case ("Add images", "Save selected"). Labels survive 40% localization expansion without clipping an action: a header that cannot fit moves its secondary actions into the overflow menu, never the primary.
+Every user-facing string resolves from the language pack (`converter/app/strings.c`); the English values are the ones in this file, quoted exactly. Labels are sentence case ("Add images", "Save selected"). Labels survive 40% localization expansion without clipping an action: a header that cannot fit moves its secondary actions into the overflow menu, never the primary.
 
 ## Icons
 
-Interface glyphs are Lucide SVGs rendered through Direct2D by `resolute-ui`, coloured from theme tokens. A glyph the vendored Lucide set lacks is added to that set with its source recorded in `converter/vendor/lucide/icons/SOURCES.md`, never drawn as a one-off, and is an upstream candidate for Resolute-SDK. No webview, icon font or bitmap icon set per size.
+Interface glyphs are vector paths (Lucide SVG paths compiled or rasterized through Impossible UI's `path.h`/`draw.h`), coloured from theme tokens, with sources recorded in `converter/vendor/lucide/icons/SOURCES.md`, never drawn as ad-hoc bitmaps per size. No webview or icon font.
 
 | Use | Glyph | In the set at `bddf5860` |
 | --- | ----- | ------------------------ |
@@ -183,13 +184,13 @@ The application icon is RasterFold's own (see [Decisions](#decisions)). Captures
 
 ## Visual rules
 
-Follow Resolute-SDK's `DESIGN.md`: follow-system theme with explicit light and dark, Windows high contrast honoured (system colours win over the palette), the accent read from the system, token-only colour, per-monitor DPI v2 with layout in scalable units from 100% upward, a 2px accent focus ring, logical tab order (sidebar, content header left to right, list, detail panel or comparison toolbar, pane, status bar), reduced-motion behaviour, and labels that survive localization expansion. Motion uses the shared clock: selection moves with `EaseOutCubic` over 150ms, hover over 120ms, the theme crossfades over 300ms, and reduced motion stops all of it. Normal and compact density use the same tokens. Use neutral image backgrounds so application colours do not bias visual comparisons. Every custom-drawn control exposes UI Automation names, roles, values, focus and actions, and status changes are announced; a canvas with no accessibility tree fails acceptance.
+Follow Impossible SDK's Windows 11 visual contract: follow-system theme with explicit light and dark (`IM_DARK`, `IM_LIGHT`), Windows high contrast honoured (`IM_CONTRAST`, system colours win over the palette), the accent read from the system (`ui/accent.h`), token-only colour, per-monitor DPI v2 with layout in scalable units from 100% upward, a 2px accent focus ring, logical tab order (sidebar, content header left to right, list, detail panel or comparison toolbar, pane, status bar), reduced-motion behaviour, and labels that survive localization expansion. Motion uses Impossible UI's shared animation clock (`ui/animate.h`, `ui/transition.h`): selection moves over 150ms, hover over 120ms, the theme crossfades over 300ms, and reduced motion stops all of it. Normal and compact density use the same tokens. Use neutral image backgrounds so application colours do not bias visual comparisons. Every custom-drawn control exposes UI Automation names, roles, values, focus and actions, and status changes are announced; a canvas with no accessibility tree fails acceptance.
 
 ## Fidelity
 
 An implementation matches this file when:
 
-1. **Tokens are exact.** Every colour, type style and spacing value in converter code is a named token or a `layout.hpp` constant built from one; `tests/converter/test_ui.cpp` fails on a literal.
+1. **Tokens are exact.** Every colour, type style and spacing value in converter code is a named token or a `layout.h` constant built from one; `tests/converter/test_ui.c` fails on a literal.
 2. **Geometry is within 1 DIP.** The test driver reads each region's UI Automation bounding rectangle at 100%, 150% and 200%, divides by the scale, and compares it with the [Geometry](#geometry) table and the column widths above, parsed from this file; a difference over 1 DIP fails.
 3. **Strings and glyphs are exact.** Labels, state words and glyph names match this file in the English pack.
 4. **Captures are recorded.** Each section and state is captured in light, dark and high contrast at both densities and at 100%, 150% and 200%, under `build/converter/captures/`, and quoted in `docs/converter-validation.md` beside [`converter-reference.html`](converter-reference.html). Captures are evidence for review, not a pixel gate; the measured checks above are the gate.

@@ -319,7 +319,7 @@ The 1.0 product: library, command line, references, and the release that freezes
 
 ### Phase 10 -- Native converter
 
-The native converter, its user guide, the whole-product documentation acceptance and the HEVC distribution decision run straight after the 1.0 release (operator instruction 2026-11-11, "move it") and block no codec milestone (operator decision 2026-11-11, "Decouple it": RasterFold 1.0 is the codec, command line, library and documentation). It is a Windows desktop application on the Resolute launcher's stack; its interface rows need a Windows desktop session, so an unattended run in WSL builds everything that needs no desktop, parks the rest for an attended session, and carries on with Phase 11.
+The native converter, its user guide, the whole-product documentation acceptance and the HEVC distribution decision run straight after the 1.0 release (operator instruction 2026-11-11, "move it") and block no codec milestone (operator decision 2026-11-11, "Decouple it": RasterFold 1.0 is the codec, command line, library and documentation). It is a Windows desktop application on `rizonesoft/ImpossibleSDK` and Impossible UI (operator decision 2026-12-06, keeping the same tool-window UI layout); its interface rows need a Windows desktop session, so an unattended run in WSL builds everything that needs no desktop, parks the rest for an attended session, and carries on with Phase 11.
 
 |  ✔  | Section       | Deliverable                                                                | Needs                         | Items |
 | :-: | ------------- | -------------------------------------------------------------------------- | ----------------------------- | :---: |
