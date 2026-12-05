@@ -56,7 +56,7 @@ track: GUI2
 | 6 | §6 | TIFF and GIF | D10 T01 §2, D10 T01 §4, D10 T01 §5 | [x] |
 | 7 | §7 | HEIF and HEIC | D10 T01 §2, D10 T01 §4, D10 T01 §5, D99 T01 §7 | [x] |
 | 8 | §8 | QOI | D10 T01 §2, D10 T01 §4, D10 T01 §5 | [x] |
-| 9 | §9 | JPEG 2000 | D10 T01 §2, D10 T01 §4, D10 T01 §5 | [ ] |
+| 9 | §9 | JPEG 2000 | D10 T01 §2, D10 T01 §4, D10 T01 §5 | [x] |
 | 10 | §10 | OpenEXR | D10 T01 §2, D10 T01 §4, D10 T01 §5 | [ ] |
 | 11 | §11 | Camera RAW and DNG import | D10 T01 §2, D10 T01 §4, D10 T01 §5 | [ ] |
 | 12 | §12 | Animation and multi-page preservation | §2, §3, §4, §6, D10 T01 §4 | [ ] |
@@ -387,6 +387,8 @@ Build in the listed order. This section adds the named test driver before using 
 
 **Freeze check:** Existing `.fold` v2 and v3 files, `KAT_FOLD`, `KAT_FOLD3`, the oracle, `converter/vendor.json`, and `converter/include/rfc_io.h` remain unchanged (`git diff --exit-code 3fd5364 <candidate> -- src/ include/rasterfold.h spec/FOLD.md tests/rfi_ref.py tests/test_correctness.py converter/vendor.json converter/include/rfc_io.h`). **Corrected 2026-11-22:** the check named `.fold` v2 only. Each new output receives a fresh bundled decode and the format-specific verification contract before acceptance; independent fixture coverage is reported separately; input and existing destination bytes survive refusal, cancellation and failure.
 
+> **Verified:** 2026-12-06 | §9 | 570b5e82cb35af147329032473bd3be01e423b7d
+> **Review:** `docs/reviews/d10-t02-s9.json`
 ## 10. OpenEXR
 
 > **Started:** 2026-11-23T05:37:00Z

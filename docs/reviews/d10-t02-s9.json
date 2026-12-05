@@ -1,0 +1,70 @@
+{
+  "ref": "D10 T02 \u00a79",
+  "title": "JPEG 2000",
+  "implementation_sha": "570b5e82cb35af147329032473bd3be01e423b7d",
+  "date": "2026-12-06",
+  "reviews": [
+    {
+      "round": 1,
+      "report": "docs/reviews/10-converter/D10-T02-s9.md",
+      "verdict": "fixed"
+    }
+  ],
+  "checks": [
+    "python3 scripts/check-converter.py --case jp2 --all-targets -> 628 checks host (ASan/UBSan/LSan) and windows-x64, 5 Python tests OK"
+  ],
+  "completion": {
+    "report": "docs/reviews/10-converter/D10-T02-s9.md",
+    "verdict": "capped",
+    "candidate": "2cd1f4ca5915f6cafe8bf586d31301c404a00e04",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "filed": []
+  },
+  "rounds_spent": 1,
+  "round_cap": 33,
+  "plan": {
+    "report": "docs/reviews/10-converter/D10-T02-s9.md",
+    "candidate": "44d68a8ca0aa43cc787feaa0b7ef3e284a3f8b7d",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "lenses": [
+      "plan"
+    ]
+  },
+  "schedule_sha": "44d68a8ca0aa43cc787feaa0b7ef3e284a3f8b7d",
+  "schedule": {
+    "policy": "three-pass",
+    "pass_cap": 33,
+    "plan": {
+      "lenses": [
+        "plan"
+      ]
+    },
+    "rounds": [
+      {
+        "lenses": [
+          "adversarial",
+          "integration",
+          "source-defect",
+          "plan-delivery",
+          "consistency",
+          "record",
+          "quality",
+          "optimization",
+          "design"
+        ]
+      }
+    ],
+    "completion": {},
+    "reconciliation": {
+      "lenses": [
+        "adversarial",
+        "integration",
+        "plan-delivery",
+        "record"
+      ]
+    }
+  }
+}
