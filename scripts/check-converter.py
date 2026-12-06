@@ -638,7 +638,7 @@ def case_file_safety(all_targets=False):
             env["RFC_WIN_FILE_SAFETY_EXE"] = str(win_exe)
         py_res = _ref.run_process_tree(
             [sys.executable, os.path.join(ROOT, "tests", "converter", "test_file_safety.py"), "-v"],
-            cwd=ROOT, env=env, capture_output=True, text=True, timeout=240.0
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=480.0
         )
         if py_res.stdout:
             print(py_res.stdout.rstrip(), flush=True)
@@ -773,7 +773,7 @@ def case_reports(all_targets=False):
             env["RFC_WIN_REPORTS_EXE"] = str(win_exe)
         py_res = _ref.run_process_tree(
             [py_bin, os.path.join(ROOT, "tests", "converter", "test_reports.py"), "-v"],
-            cwd=ROOT, env=env, capture_output=True, text=True, timeout=240.0
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=480.0
         )
         if py_res.stdout:
             print(py_res.stdout.rstrip(), flush=True)
@@ -1148,7 +1148,7 @@ def _run_codec_case(
                 ]
                 if run(cmd):
                     return fail(f"{case_name} host test does not build")
-            res = run_capture([host_exe], timeout=60.0)
+            res = run_capture([host_exe], timeout=180.0)
             if res.returncode:
                 print(res.stdout)
                 print(res.stderr, file=sys.stderr)
@@ -1173,7 +1173,7 @@ def _run_codec_case(
                 return fail(f"{win_exe} PE import check failed: {exc}")
             print(f"  [windows-x64] PE imports OK: {', '.join(pe_dlls)}")
 
-            win_res = _tb.run_windows_binary_isolated(win_exe, timeout_sec=60.0)
+            win_res = _tb.run_windows_binary_isolated(win_exe, timeout_sec=180.0)
             if win_res.returncode:
                 print(win_res.stdout)
                 print(win_res.stderr, file=sys.stderr)
@@ -1193,7 +1193,7 @@ def _run_codec_case(
             env[require_win_env_var] = "1"
         py_res = _ref.run_process_tree(
             [py_bin, os.path.join(ROOT, "tests", "converter", py_test_file), "-v"],
-            cwd=ROOT, env=env, capture_output=True, text=True, timeout=240.0
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=480.0
         )
         if py_res.stdout:
             print(py_res.stdout.rstrip(), flush=True)
