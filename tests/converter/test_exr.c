@@ -2379,11 +2379,23 @@ static void test_jobs_budget_cancel_threads_and_file_safety(void) {
         rfc_job_slot_destroy(slot_tight);
         rfc_scheduler_destroy(sched_tight);
 
+        /* Mid budget (12 MiB: above ~5.5 MiB geometry reservation, strictly
+         * below the 32 MiB generic byte-copy fallback floor): proves layout-free
+         * EXR geometry sizing is active for both conversion and byte-identical
+         * copy, and that output allocations are not double-charged. */
+        rfc_scheduler_config cfg_mid;
+        rfc_scheduler_config_default(&cfg_mid);
+        cfg_mid.memory_budget_bytes = 12ull * 1024ull * 1024ull;
+        rfc_scheduler *sched_mid = rfc_scheduler_create(&cfg_mid);
+        CHECK(sched_mid != NULL);
+        rfc_job_slot *slot_mid = rfc_job_slot_create();
+        CHECK(slot_mid != NULL);
+
         /* Sufficient budget: layout-free conversion succeeds & preserves 20 KiB ICC */
         sp.settings = NULL;
         sp.setting_count = 0u;
         rfc_job *j_ok = NULL;
-        CHECK(rfc_scheduler_submit(sched, slot, &sp, &j_ok) == RFC_OK);
+        CHECK(rfc_scheduler_submit(sched_mid, slot_mid, &sp, &j_ok) == RFC_OK);
         CHECK(rfc_job_wait(j_ok, 15000u) == RFC_OK);
         rfc_job_snapshot sn;
         CHECK(rfc_job_snapshot_get(j_ok, &sn) == RFC_OK);
@@ -2395,7 +2407,34 @@ static void test_jobs_budget_cancel_threads_and_file_safety(void) {
         CHECK(conv_bytes != NULL && conv_len > 20480u);
         free(conv_bytes);
 
-        /* Sufficient budget: layout-free byte-identical copy succeeds & matches SHA-256 */
+        /* File-backed EXR -> EXR metadata=strip job: must report ICC in both
+         * present_source_items and stripped_items. */
+        char dst_exr_strip[600];
+        snprintf(dst_exr_strip, sizeof(dst_exr_strip), "%s/exr_strip_icc.exr", tdir);
+        remove_file_quiet(dst_exr_strip);
+        rfc_io_sink sink_exr_strip;
+        memset(&sink_exr_strip, 0, sizeof(sink_exr_strip));
+        sink_exr_strip.path_utf8 = dst_exr_strip;
+        rfc_setting_value strip_sv2[] = {{"metadata", "strip"}};
+        sp.io_sink = &sink_exr_strip;
+        sp.settings = strip_sv2;
+        sp.setting_count = 1u;
+        rfc_job *j_exr_st = NULL;
+        CHECK(rfc_scheduler_submit(sched_mid, slot_mid, &sp, &j_exr_st) == RFC_OK);
+        CHECK(rfc_job_wait(j_exr_st, 15000u) == RFC_OK);
+        CHECK(rfc_job_snapshot_get(j_exr_st, &sn) == RFC_OK);
+        CHECK(sn.state == RFC_JOB_SUCCEEDED && sn.status == RFC_OK);
+        rfc_verify_report exr_st_vrep;
+        CHECK(rfc_job_verify_report_get(j_exr_st, &exr_st_vrep) == RFC_OK);
+        CHECK(exr_st_vrep.valid == 1 && exr_st_vrep.status == RFC_OK);
+        CHECK(exr_st_vrep.meta_outcome == RFC_VERIFY_META_STRIPPED_EXPLICITLY);
+        CHECK((exr_st_vrep.metadata.present_source_items & RFC_META_ITEM_ICC) != 0u);
+        CHECK((exr_st_vrep.metadata.stripped_items & RFC_META_ITEM_ICC) != 0u);
+        rfc_job_release(j_exr_st);
+        remove_file_quiet(dst_exr_strip);
+
+        /* Mid budget (12 MiB < 32 MiB fallback): layout-free byte-identical copy
+         * succeeds, matches SHA-256, and runs a fresh bundled decode on output. */
         rfc_io_sink sink_copy;
         memset(&sink_copy, 0, sizeof(sink_copy));
         sink_copy.path_utf8 = dst_copy;
@@ -2403,11 +2442,16 @@ static void test_jobs_budget_cancel_threads_and_file_safety(void) {
         sp.settings = bi_sv;
         sp.setting_count = 1u;
         rfc_job *j_cp = NULL;
-        CHECK(rfc_scheduler_submit(sched, slot, &sp, &j_cp) == RFC_OK);
+        CHECK(rfc_scheduler_submit(sched_mid, slot_mid, &sp, &j_cp) == RFC_OK);
         CHECK(rfc_job_wait(j_cp, 15000u) == RFC_OK);
         CHECK(rfc_job_snapshot_get(j_cp, &sn) == RFC_OK);
         CHECK(sn.state == RFC_JOB_SUCCEEDED && sn.status == RFC_OK);
+        rfc_verify_report cp_vrep;
+        CHECK(rfc_job_verify_report_get(j_cp, &cp_vrep) == RFC_OK);
+        CHECK(cp_vrep.valid == 1 && cp_vrep.status == RFC_OK);
         rfc_job_release(j_cp);
+        rfc_job_slot_destroy(slot_mid);
+        rfc_scheduler_destroy(sched_mid);
 
         size_t cp_len = 0u;
         uint8_t *cp_bytes = read_file_bytes(dst_copy, &cp_len);

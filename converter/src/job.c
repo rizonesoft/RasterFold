@@ -4416,14 +4416,57 @@ void rfc_job_internal_execute(rfc_job *job, rfc_job_exec_result *out_res) {
                     job->encoded_output.len, RFC_EXACT_BYTE_IDENTICAL,
                     "same-provider-fresh-session", 0, &rep);
                 if (st == RFC_OK) {
-                    st = rfc_metadata_verify(
-                        job->target_format, meta_policy,
-                        RFC_EXACT_BYTE_IDENTICAL, src_meta_eff,
-                        job->decoded_frames, job->decoded_frame_count,
-                        src_meta_eff, job->decoded_frames,
-                        job->decoded_frame_count, ack_meta, &rep.metadata,
-                        &rep.mismatch);
-                    rep.meta_outcome = rep.metadata.outcome;
+                    const rfc_session_adapter *vadp =
+                        rfc_registry_acquire_session(job->target_format);
+                    if (vadp && job->decoded_frame_count > 0u) {
+                        rfc_frame *ver_frames = NULL;
+                        size_t ver_count = 0u;
+                        rfc_metadata ver_meta;
+                        memset(&ver_meta, 0, sizeof(ver_meta));
+                        st = run_bounded_session_decode(
+                            job, &exec, job->target_format, vadp,
+                            job->encoded_output.data, job->encoded_output.len,
+                            NULL, 0u, 1, &ver_frames, &ver_count, &ver_meta,
+                            &err_detail);
+                        rfc_registry_release_session(job->target_format);
+                        if (st == RFC_OK) {
+                            int cmp_win =
+                                (job->target_format == RFC_FORMAT_OPENEXR);
+                            st = rfc_verify_frames_equal_ex(
+                                job->decoded_frames, job->decoded_frame_count,
+                                src_meta_eff, ver_frames, ver_count, &ver_meta,
+                                cmp_win, &rep.mismatch);
+                            if (st == RFC_ERR_VERIFY_MISMATCH) {
+                                err_detail = "fresh decode sample or frame "
+                                             "mismatch";
+                            }
+                        }
+                        if (st == RFC_OK) {
+                            st = rfc_metadata_verify(
+                                job->target_format, meta_policy,
+                                RFC_EXACT_BYTE_IDENTICAL, src_meta_eff,
+                                job->decoded_frames, job->decoded_frame_count,
+                                &ver_meta, ver_frames, ver_count, ack_meta,
+                                &rep.metadata, &rep.mismatch);
+                            rep.meta_outcome = rep.metadata.outcome;
+                        }
+                        free_non_aliasing_meta(&ver_meta, ver_frames, ver_count,
+                                               exec.allocator);
+                        free_decoded_frames_array(&ver_frames, &ver_count,
+                                                  exec.allocator);
+                    } else {
+                        if (vadp) {
+                            rfc_registry_release_session(job->target_format);
+                        }
+                        st = rfc_metadata_verify(
+                            job->target_format, meta_policy,
+                            RFC_EXACT_BYTE_IDENTICAL, src_meta_eff,
+                            job->decoded_frames, job->decoded_frame_count,
+                            src_meta_eff, job->decoded_frames,
+                            job->decoded_frame_count, ack_meta, &rep.metadata,
+                            &rep.mismatch);
+                        rep.meta_outcome = rep.metadata.outcome;
+                    }
                 } else {
                     err_detail = "output bytes differ from source bytes";
                 }

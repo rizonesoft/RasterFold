@@ -20,6 +20,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
+
 #define RFC_EXR_MAX_ATTRS 4096
 #define RFC_EXR_DEFAULT_PAR_BITS 0x3F800000u  /* 1.0f */
 #define RFC_EXR_DEFAULT_SWW_BITS 0x3F800000u  /* 1.0f */
@@ -164,14 +173,16 @@ typedef struct exr_core_alloc_hdr {
 typedef struct exr_tls_state {
     rfc_budget *budget;
     int oom;
+    int in_run;
 } exr_tls_state;
 
-static _Thread_local exr_tls_state g_tls_exr = {NULL, 0};
+static _Thread_local exr_tls_state g_tls_exr = {NULL, 0, 0};
 
 static exr_tls_state exr_tls_push(rfc_budget *budget) {
     exr_tls_state prev = g_tls_exr;
     g_tls_exr.budget = budget;
     g_tls_exr.oom = 0;
+    g_tls_exr.in_run = 0;
     return prev;
 }
 
@@ -180,6 +191,9 @@ static void exr_tls_pop(exr_tls_state prev) {
 }
 
 static void *exr_core_alloc_fn(size_t bytes) {
+    if (g_tls_exr.in_run) {
+        exr_run_test_hook();
+    }
     size_t payload = bytes ? bytes : 1u;
     if (payload > SIZE_MAX - sizeof(exr_core_alloc_hdr)) {
         g_tls_exr.oom = 1;
@@ -343,15 +357,10 @@ static int64_t exr_mem_write_fn(exr_const_context_t ctxt,
                 return -1;
             }
         }
-        if (ws->budget && rfc_budget_reserve(ws->budget, next) != RFC_OK) {
-            ws->oom = 1;
-            return -1;
-        }
+        /* ws->alloc is already the job's budget allocator in scheduled jobs, so
+         * charging ws->budget here would double-debit the same buffer. */
         uint8_t *grown = (uint8_t *)ws->alloc->alloc(ws->alloc->ctx, next);
         if (!grown) {
-            if (ws->budget) {
-                rfc_budget_release(ws->budget, next);
-            }
             ws->oom = 1;
             return -1;
         }
@@ -364,12 +373,9 @@ static int64_t exr_mem_write_fn(exr_const_context_t ctxt,
         if (ws->data) {
             ws->alloc->free(ws->alloc->ctx, ws->data);
         }
-        if (ws->budget && ws->budget_cap > 0u) {
-            rfc_budget_release(ws->budget, ws->budget_cap);
-        }
         ws->data = grown;
         ws->cap = next;
-        ws->budget_cap = ws->budget ? next : 0u;
+        ws->budget_cap = 0u;
     }
     memcpy(ws->data + (size_t)offset, buffer, (size_t)sz);
     if (end > ws->len) {
@@ -923,19 +929,11 @@ static rfc_status exr_probe_session(void *session,
         return st;
     }
 
-    exr_budget_guard icc_guard;
-    memset(&icc_guard, 0, sizeof(icc_guard));
     uint8_t *icc_copy = NULL;
     if (info.icc_len > 0u && info.icc_ptr) {
-        st = exr_reserve_budget(exec, info.icc_len, &icc_guard);
-        if (st != RFC_OK) {
-            exr_finish(&ctxt);
-            exr_tls_pop(tls_prev);
-            return st;
-        }
+        /* alloc is already the job's budget allocator in scheduled jobs. */
         icc_copy = (uint8_t *)alloc->alloc(alloc->ctx, info.icc_len);
         if (!icc_copy) {
-            exr_release_budget(&icc_guard);
             exr_finish(&ctxt);
             exr_tls_pop(tls_prev);
             return RFC_ERR_OUT_OF_MEMORY;
@@ -944,7 +942,6 @@ static rfc_status exr_probe_session(void *session,
     }
 
     exr_finish(&ctxt);
-    exr_release_budget(&icc_guard);
     exr_tls_pop(tls_prev);
 
     out_probe->frame_count = 1u;
@@ -973,6 +970,72 @@ static int exr_channel_slot(const char *name) {
     if (name[0] == 'B') return 2;
     if (name[0] == 'A') return 3;
     return -1;
+}
+
+typedef struct exr_zstd_run_args {
+    exr_context_t ctxt;
+    exr_decode_pipeline_t *dec;
+    rfc_budget *budget;
+    exr_result_t rc;
+    int oom;
+} exr_zstd_run_args;
+
+#if defined(_WIN32)
+static DWORD WINAPI exr_zstd_decode_thread(LPVOID arg) {
+    exr_zstd_run_args *a = (exr_zstd_run_args *)arg;
+    exr_tls_state prev = exr_tls_push(a->budget);
+    a->rc = exr_decoding_run(a->ctxt, 0, a->dec);
+    a->oom = g_tls_exr.oom;
+    exr_tls_pop(prev);
+    return 0;
+}
+#else
+static void *exr_zstd_decode_thread(void *arg) {
+    exr_zstd_run_args *a = (exr_zstd_run_args *)arg;
+    exr_tls_state prev = exr_tls_push(a->budget);
+    a->rc = exr_decoding_run(a->ctxt, 0, a->dec);
+    a->oom = g_tls_exr.oom;
+    exr_tls_pop(prev);
+    return NULL;
+}
+#endif
+
+static exr_result_t exr_decoding_run_checked(exr_context_t ctxt,
+                                             exr_decode_pipeline_t *dec,
+                                             exr_compression_t comp) {
+    if (comp == EXR_COMPRESSION_ZSTD) {
+        /* OpenEXRCore's internal_zstd.c caches cctx/dctx/shuffle_buf in TLS
+         * until thread exit; run ZSTD decode on a short-lived joined thread so
+         * the TLS cache is reclaimed before releasing our scratch reservation. */
+        exr_zstd_run_args args;
+        memset(&args, 0, sizeof(args));
+        args.ctxt = ctxt;
+        args.dec = dec;
+        args.budget = g_tls_exr.budget;
+        args.rc = EXR_ERR_OUT_OF_MEMORY;
+#if defined(_WIN32)
+        HANDLE th = CreateThread(NULL, 0, exr_zstd_decode_thread, &args, 0, NULL);
+        if (!th) {
+            return EXR_ERR_OUT_OF_MEMORY;
+        }
+        WaitForSingleObject(th, INFINITE);
+        CloseHandle(th);
+#else
+        pthread_t th;
+        if (pthread_create(&th, NULL, exr_zstd_decode_thread, &args) != 0) {
+            return EXR_ERR_OUT_OF_MEMORY;
+        }
+        pthread_join(th, NULL);
+#endif
+        if (args.oom) {
+            g_tls_exr.oom = 1;
+        }
+        return args.rc;
+    }
+    g_tls_exr.in_run = 1;
+    exr_result_t rc = exr_decoding_run(ctxt, 0, dec);
+    g_tls_exr.in_run = 0;
+    return rc;
 }
 
 static rfc_status exr_bind_decode_channels(exr_decode_pipeline_t *dec,
@@ -1210,8 +1273,10 @@ static rfc_status exr_decode_session(void *session,
     frame_meta.has_windows = 1u;
     frame_meta.data_window = info.data_window;
     frame_meta.display_window = info.display_window;
-    if (meta_policy == RFC_META_POLICY_PRESERVE && info.icc_len > 0u &&
-        info.icc_ptr) {
+    /* Always report the source's embedded ICC inventory on decode so
+     * metadata=strip jobs accurately record stripped_items; exr_encode_session
+     * enforces strip by omitting iccProfile on output. */
+    if (info.icc_len > 0u && info.icc_ptr) {
         frame_meta.icc = info.icc_ptr;
         frame_meta.icc_len = info.icc_len;
     }
@@ -1314,7 +1379,7 @@ static rfc_status exr_decode_session(void *session,
                     st = exr_map_result(rc);
                     break;
                 }
-                rc = exr_decoding_run(ctxt, 0, &dec);
+                rc = exr_decoding_run_checked(ctxt, &dec, info.compression);
                 if (rs.cancelled || exr_is_cancelled(session, exec)) {
                     st = RFC_ERR_CANCELLED;
                     break;
@@ -1403,7 +1468,7 @@ static rfc_status exr_decode_session(void *session,
                         st = exr_map_result(rc);
                         break;
                     }
-                    rc = exr_decoding_run(ctxt, 0, &dec);
+                    rc = exr_decoding_run_checked(ctxt, &dec, info.compression);
                     if (rs.cancelled || exr_is_cancelled(session, exec)) {
                         st = RFC_ERR_CANCELLED;
                         break;
@@ -1906,7 +1971,9 @@ static rfc_status exr_encode_session(void *session,
             st = exr_map_result(rc);
             break;
         }
+        g_tls_exr.in_run = 1;
         rc = exr_encoding_run(ctxt, part_idx, &enc);
+        g_tls_exr.in_run = 0;
         if (ws.cancelled || exr_is_cancelled(session, exec)) {
             st = RFC_ERR_CANCELLED;
             break;
