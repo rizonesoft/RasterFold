@@ -2434,7 +2434,12 @@ static void test_jobs_budget_cancel_threads_and_file_safety(void) {
         remove_file_quiet(dst_exr_strip);
 
         /* Mid budget (12 MiB < 32 MiB fallback): layout-free byte-identical copy
-         * succeeds, matches SHA-256, and runs a fresh bundled decode on output. */
+         * succeeds, matches SHA-256, and runs a fresh bundled decode on output
+         * (hook fires on both IMPORT and VERIFY = >= 16 chunk hits). */
+        thread_obs_ctx cp_obs;
+        memset(&cp_obs, 0, sizeof(cp_obs));
+        rfc_codecs_exr_set_hook_for_testing(observe_threads_in_flight_hook,
+                                            &cp_obs);
         rfc_io_sink sink_copy;
         memset(&sink_copy, 0, sizeof(sink_copy));
         sink_copy.path_utf8 = dst_copy;
@@ -2444,11 +2449,13 @@ static void test_jobs_budget_cancel_threads_and_file_safety(void) {
         rfc_job *j_cp = NULL;
         CHECK(rfc_scheduler_submit(sched_mid, slot_mid, &sp, &j_cp) == RFC_OK);
         CHECK(rfc_job_wait(j_cp, 15000u) == RFC_OK);
+        rfc_codecs_exr_set_hook_for_testing(NULL, NULL);
         CHECK(rfc_job_snapshot_get(j_cp, &sn) == RFC_OK);
         CHECK(sn.state == RFC_JOB_SUCCEEDED && sn.status == RFC_OK);
         rfc_verify_report cp_vrep;
         CHECK(rfc_job_verify_report_get(j_cp, &cp_vrep) == RFC_OK);
         CHECK(cp_vrep.valid == 1 && cp_vrep.status == RFC_OK);
+        CHECK(cp_obs.hits >= 16); /* 8 IMPORT chunks + 8 VERIFY fresh-decode chunks */
         rfc_job_release(j_cp);
         rfc_job_slot_destroy(slot_mid);
         rfc_scheduler_destroy(sched_mid);

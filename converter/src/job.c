@@ -4418,7 +4418,12 @@ void rfc_job_internal_execute(rfc_job *job, rfc_job_exec_result *out_res) {
                 if (st == RFC_OK) {
                     const rfc_session_adapter *vadp =
                         rfc_registry_acquire_session(job->target_format);
-                    if (vadp && job->decoded_frame_count > 0u) {
+                    if (!vadp) {
+                        st = RFC_ERR_NO_ADAPTER;
+                        err_detail = "byte-identical verify requires a "
+                                     "registered session adapter for fresh "
+                                     "decode";
+                    } else {
                         rfc_frame *ver_frames = NULL;
                         size_t ver_count = 0u;
                         rfc_metadata ver_meta;
@@ -4429,7 +4434,7 @@ void rfc_job_internal_execute(rfc_job *job, rfc_job_exec_result *out_res) {
                             NULL, 0u, 1, &ver_frames, &ver_count, &ver_meta,
                             &err_detail);
                         rfc_registry_release_session(job->target_format);
-                        if (st == RFC_OK) {
+                        if (st == RFC_OK && job->decoded_frame_count > 0u) {
                             int cmp_win =
                                 (job->target_format == RFC_FORMAT_OPENEXR);
                             st = rfc_verify_frames_equal_ex(
@@ -4454,18 +4459,6 @@ void rfc_job_internal_execute(rfc_job *job, rfc_job_exec_result *out_res) {
                                                exec.allocator);
                         free_decoded_frames_array(&ver_frames, &ver_count,
                                                   exec.allocator);
-                    } else {
-                        if (vadp) {
-                            rfc_registry_release_session(job->target_format);
-                        }
-                        st = rfc_metadata_verify(
-                            job->target_format, meta_policy,
-                            RFC_EXACT_BYTE_IDENTICAL, src_meta_eff,
-                            job->decoded_frames, job->decoded_frame_count,
-                            src_meta_eff, job->decoded_frames,
-                            job->decoded_frame_count, ack_meta, &rep.metadata,
-                            &rep.mismatch);
-                        rep.meta_outcome = rep.metadata.outcome;
                     }
                 } else {
                     err_detail = "output bytes differ from source bytes";

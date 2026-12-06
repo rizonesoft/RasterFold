@@ -20,15 +20,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#else
-#include <pthread.h>
-#endif
-
 #define RFC_EXR_MAX_ATTRS 4096
 #define RFC_EXR_DEFAULT_PAR_BITS 0x3F800000u  /* 1.0f */
 #define RFC_EXR_DEFAULT_SWW_BITS 0x3F800000u  /* 1.0f */
@@ -972,66 +963,10 @@ static int exr_channel_slot(const char *name) {
     return -1;
 }
 
-typedef struct exr_zstd_run_args {
-    exr_context_t ctxt;
-    exr_decode_pipeline_t *dec;
-    rfc_budget *budget;
-    exr_result_t rc;
-    int oom;
-} exr_zstd_run_args;
-
-#if defined(_WIN32)
-static DWORD WINAPI exr_zstd_decode_thread(LPVOID arg) {
-    exr_zstd_run_args *a = (exr_zstd_run_args *)arg;
-    exr_tls_state prev = exr_tls_push(a->budget);
-    a->rc = exr_decoding_run(a->ctxt, 0, a->dec);
-    a->oom = g_tls_exr.oom;
-    exr_tls_pop(prev);
-    return 0;
-}
-#else
-static void *exr_zstd_decode_thread(void *arg) {
-    exr_zstd_run_args *a = (exr_zstd_run_args *)arg;
-    exr_tls_state prev = exr_tls_push(a->budget);
-    a->rc = exr_decoding_run(a->ctxt, 0, a->dec);
-    a->oom = g_tls_exr.oom;
-    exr_tls_pop(prev);
-    return NULL;
-}
-#endif
-
 static exr_result_t exr_decoding_run_checked(exr_context_t ctxt,
                                              exr_decode_pipeline_t *dec,
                                              exr_compression_t comp) {
-    if (comp == EXR_COMPRESSION_ZSTD) {
-        /* OpenEXRCore's internal_zstd.c caches cctx/dctx/shuffle_buf in TLS
-         * until thread exit; run ZSTD decode on a short-lived joined thread so
-         * the TLS cache is reclaimed before releasing our scratch reservation. */
-        exr_zstd_run_args args;
-        memset(&args, 0, sizeof(args));
-        args.ctxt = ctxt;
-        args.dec = dec;
-        args.budget = g_tls_exr.budget;
-        args.rc = EXR_ERR_OUT_OF_MEMORY;
-#if defined(_WIN32)
-        HANDLE th = CreateThread(NULL, 0, exr_zstd_decode_thread, &args, 0, NULL);
-        if (!th) {
-            return EXR_ERR_OUT_OF_MEMORY;
-        }
-        WaitForSingleObject(th, INFINITE);
-        CloseHandle(th);
-#else
-        pthread_t th;
-        if (pthread_create(&th, NULL, exr_zstd_decode_thread, &args) != 0) {
-            return EXR_ERR_OUT_OF_MEMORY;
-        }
-        pthread_join(th, NULL);
-#endif
-        if (args.oom) {
-            g_tls_exr.oom = 1;
-        }
-        return args.rc;
-    }
+    (void)comp;
     g_tls_exr.in_run = 1;
     exr_result_t rc = exr_decoding_run(ctxt, 0, dec);
     g_tls_exr.in_run = 0;
