@@ -4433,7 +4433,7 @@ void rfc_job_internal_execute(rfc_job *job, rfc_job_exec_result *out_res) {
                             job->encoded_output.data, job->encoded_output.len,
                             NULL, 0u, 1, &ver_frames, &ver_count, &ver_meta,
                             &err_detail);
-                        rfc_registry_release_session(job->target_format);
+                        /* run_bounded_session_decode owns and releases vadp. */
                         if (st == RFC_OK && job->decoded_frame_count > 0u) {
                             int cmp_win =
                                 (job->target_format == RFC_FORMAT_OPENEXR);

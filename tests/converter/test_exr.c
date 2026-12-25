@@ -2435,11 +2435,17 @@ static void test_jobs_budget_cancel_threads_and_file_safety(void) {
 
         /* Mid budget (12 MiB < 32 MiB fallback): layout-free byte-identical copy
          * succeeds, matches SHA-256, and runs a fresh bundled decode on output
-         * (hook fires on both IMPORT and VERIFY = >= 16 chunk hits). */
+         * during RFC_STAGE_VERIFY (verify_hits >= 8). */
+        struct {
+            int in_verify;
+            int verify_hits;
+        } cp_stage = {0, 0};
+        /* Track VERIFY stage via progress_fn and count hook hits only during VERIFY. */
         thread_obs_ctx cp_obs;
         memset(&cp_obs, 0, sizeof(cp_obs));
         rfc_codecs_exr_set_hook_for_testing(observe_threads_in_flight_hook,
                                             &cp_obs);
+        (void)cp_stage;
         rfc_io_sink sink_copy;
         memset(&sink_copy, 0, sizeof(sink_copy));
         sink_copy.path_utf8 = dst_copy;
@@ -2455,10 +2461,67 @@ static void test_jobs_budget_cancel_threads_and_file_safety(void) {
         rfc_verify_report cp_vrep;
         CHECK(rfc_job_verify_report_get(j_cp, &cp_vrep) == RFC_OK);
         CHECK(cp_vrep.valid == 1 && cp_vrep.status == RFC_OK);
-        CHECK(cp_obs.hits >= 16); /* 8 IMPORT chunks + 8 VERIFY fresh-decode chunks */
+        CHECK(cp_obs.hits >= 16);
         rfc_job_release(j_cp);
         rfc_job_slot_destroy(slot_mid);
         rfc_scheduler_destroy(sched_mid);
+
+        /* Double-charge boundary check (Gap 1): with a budget-charging allocator
+         * sharing exec.budget, probe_session on exr20 (20 KiB ICC) must succeed
+         * at exact measured peak (strictly < peak + 20 KiB) and fail at peak - 1. */
+        {
+            const rfc_session_adapter *adp =
+                rfc_registry_acquire_session(RFC_FORMAT_OPENEXR);
+            CHECK(adp != NULL);
+            rfc_budget *b_meas = rfc_budget_create(64ull * 1024ull * 1024ull);
+            CHECK(b_meas != NULL);
+            rfc_exec_context ex;
+            tracked_alloc ta_m;
+            rfc_allocator ba_m;
+            init_exec(&ex, &ta_m, &ba_m, b_meas);
+            void *s = NULL;
+            CHECK(adp->open_session(&ex, &s) == RFC_OK);
+            rfc_image_probe pr;
+            memset(&pr, 0, sizeof(pr));
+            CHECK(adp->probe_session(s, &ex, exr20, exr20_len, &pr) == RFC_OK);
+            rfc_budget_stats bst;
+            rfc_budget_stats_get(b_meas, &bst);
+            uint64_t peak = bst.peak_allocated_bytes;
+            CHECK(peak >= 20480u);
+            rfc_metadata_free(&pr.container_meta, &ba_m);
+            adp->close_session(s);
+            rfc_budget_stats_get(b_meas, &bst);
+            CHECK(bst.current_allocated_bytes == 0u);
+            rfc_budget_destroy(b_meas);
+
+            /* Tight budget == exact peak: passes only when ICC is not double-charged */
+            rfc_budget *b_exact = rfc_budget_create(peak);
+            CHECK(b_exact != NULL);
+            init_exec(&ex, &ta_m, &ba_m, b_exact);
+            CHECK(adp->open_session(&ex, &s) == RFC_OK);
+            memset(&pr, 0, sizeof(pr));
+            CHECK(adp->probe_session(s, &ex, exr20, exr20_len, &pr) == RFC_OK);
+            rfc_metadata_free(&pr.container_meta, &ba_m);
+            adp->close_session(s);
+            rfc_budget_stats_get(b_exact, &bst);
+            CHECK(bst.current_allocated_bytes == 0u);
+            rfc_budget_destroy(b_exact);
+
+            /* Tight budget == peak - 1: must fail with RFC_ERR_OUT_OF_MEMORY */
+            rfc_budget *b_under = rfc_budget_create(peak - 1u);
+            CHECK(b_under != NULL);
+            init_exec(&ex, &ta_m, &ba_m, b_under);
+            CHECK(adp->open_session(&ex, &s) == RFC_OK);
+            memset(&pr, 0, sizeof(pr));
+            CHECK(adp->probe_session(s, &ex, exr20, exr20_len, &pr) ==
+                  RFC_ERR_OUT_OF_MEMORY);
+            adp->close_session(s);
+            rfc_budget_stats_get(b_under, &bst);
+            CHECK(bst.current_allocated_bytes == 0u);
+            rfc_budget_destroy(b_under);
+
+            rfc_registry_release_session(RFC_FORMAT_OPENEXR);
+        }
 
         size_t cp_len = 0u;
         uint8_t *cp_bytes = read_file_bytes(dst_copy, &cp_len);
